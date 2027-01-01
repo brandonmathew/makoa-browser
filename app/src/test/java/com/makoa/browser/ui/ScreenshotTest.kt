@@ -51,6 +51,7 @@ class ScreenshotTest {
         composeRule.onRoot().captureRoboImage("screenshots/$name.png")
     }
 
+    @Composable
     private fun shell(torState: TorState, browserState: BrowserState) {
         MakoaShell(
             torState = torState,
