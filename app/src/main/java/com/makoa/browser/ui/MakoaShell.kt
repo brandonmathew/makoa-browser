@@ -4,7 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -77,6 +80,7 @@ import org.mozilla.geckoview.GeckoView
  * Browser shell: stateless, all state from TorController /
  * GeckoEngine / settings, for screenshot QA of every state.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MakoaShell(
     torState: TorState,
@@ -143,7 +147,14 @@ fun MakoaShell(
                     .statusBarsPadding()
                     .padding(horizontal = MakoaSpacing.md, vertical = MakoaSpacing.sm),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                // FlowRow: at large font the pills + media badge
+                // wrap instead of clipping (Phase 5 QA).
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
                     TorStatusPill(torState)
                     if ((browserState.scraperStandardOverride ||
                             browserState.userscriptStandardOverride) &&
@@ -199,7 +210,7 @@ fun MakoaShell(
                             )
                         }
                     }
-                    Spacer(Modifier.weight(1f))
+                  }
                     MediaBadge(
                         count = tab.detectedMedia.size,
                         onClick = { mediaVisible = true },
