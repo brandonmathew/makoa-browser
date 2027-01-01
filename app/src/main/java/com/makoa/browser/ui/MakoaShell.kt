@@ -153,14 +153,18 @@ fun MakoaShell(
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier.semantics {
+                                contentDescription =
+                                    "Standard security level forced " +
+                                        "for scraper and userscript"
+                            },
                         ) {
                             Text(
                                 text = when {
                                     browserState.scraperStandardOverride &&
                                         browserState
                                             .userscriptStandardOverride ->
-                                        "Standard (scraper+script)"
+                                        "Standard (both)"
                                     browserState
                                         .userscriptStandardOverride ->
                                         "Standard (script)"
@@ -172,7 +176,7 @@ fun MakoaShell(
                                     horizontal = MakoaSpacing.sm + MakoaSpacing.xs,
                                     vertical = MakoaSpacing.xs + 2.dp,
                                 ),
-                                maxLines = 2,
+                                maxLines = 1,
                             )
                         }
                     } else if (
