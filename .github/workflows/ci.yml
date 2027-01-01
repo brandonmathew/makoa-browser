@@ -80,7 +80,7 @@ jobs:
           trap 'echo "::error::publish-screenshots failed at line $LINENO"' ERR
           set -e
           rm -rf /tmp/shots-review && mkdir -p /tmp/shots-review
-          find app -name '*.png' -print > /tmp/pngs.txt || true
+          find . -path ./.git -prune -o -name '*.png' -print > /tmp/pngs.txt || true
           sed 's/^/::error::png: /' /tmp/pngs.txt
           while IFS= read -r f; do cp "$f" /tmp/shots-review/; done < /tmp/pngs.txt
           ls -la /tmp/shots-review
