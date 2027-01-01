@@ -32,7 +32,7 @@ v1 APK, not incremental builds.
   blob/MSE labeled with guidance. No popups.
 - **Variant picker:** HLS Download fetches the master playlist
   over Tor and lists variants best-first (resolution, bitrate,
-  fps, codecs, separate-audio note); user picks, default
+  fps, separate-audio note); user picks, default
   ordering puts highest quality first. Loading and failure
   states are designed; DRM masters say so instead of offering a
   download that cannot work.
@@ -157,4 +157,16 @@ inaccessible-item skipping and persisted resume, progress UI.
 
 ## CI outcome
 
-Recorded after the final Phase 2 CI run (see git history).
+Green: run
+[53177832300](https://github.com/brandonmathew/makoa-browser/actions/runs/53177832300)
+on commit `5ed80d9` — lint, screenshot verify against committed
+goldens (35, visually reviewed at the S25 profile), unit tests
+(incl. fake-SOCKS socket tests), debug APK assembly all pass.
+Phase 2 commits: `bcf0759` (implementation), `bde3918` (Remuxer
+csd keys — `MediaFormat` has no `KEY_CSD_*` constants), `ac4875f`
+(screenshot-QA label fixes + reviewed goldens), `5ed80d9`
+(re-recorded goldens + non-breaking speed unit). The two
+intermediate red runs were the expected screenshot-verify gate
+on new/changed goldens, reviewed before committing — not test
+or lint failures. CI green proves compile/tests/screenshots
+only; device behavior above remains unproven.
