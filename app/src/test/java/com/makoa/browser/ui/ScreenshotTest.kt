@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -1067,6 +1068,10 @@ class ScreenshotTest {
     @Test
     fun scriptInstallUrlDialogDark() =
         capture("script_install_url_dialog_dark", true, 1.0f) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background,
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1081,6 +1086,7 @@ class ScreenshotTest {
                     url = "https://example.com/enhancer.user.js",
                     onUrlChange = {},
                 )
+            }
             }
         }
 
