@@ -15,7 +15,16 @@ for line in proc.stdout:
 code = proc.wait()
 if code != 0:
     pat = re.compile(r"(^e: |error:|FAILED|What went wrong|Could not|Unresolved reference|Lint found|Execution failed|Caused by:|requires|Dependency |^\s*\d+\.|minCompile|compile against)")
-    hits = [l for l in lines if pat.search(l)]
+    # Lint details live in the report file, not stdout.
+    import glob
+    for report in glob.glob("app/build/reports/lint-results-*.txt"):
+        try:
+            for l in open(report, errors="ignore"):
+                if "Error:" in l or "Warning:" in l:
+                    lines.append("LINT " + l.rstrip())
+        except OSError:
+            pass
+    hits = [l for l in lines if pat.search(l) or l.startswith("LINT ")]
     shown = hits[:40] if hits else lines[-40:]
     for l in shown:
         esc = l.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")

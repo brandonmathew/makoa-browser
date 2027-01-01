@@ -1,3 +1,5 @@
+@file:OptIn(org.mozilla.geckoview.ExperimentalGeckoViewApi::class)
+
 package com.makoa.browser.gecko
 
 import android.content.Context
