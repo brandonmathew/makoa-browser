@@ -2,6 +2,7 @@
 
 package com.makoa.browser.gecko
 
+import android.annotation.SuppressLint
 import android.content.Context
 import com.makoa.browser.media.DetectedMedia
 import com.makoa.browser.media.MediaClassifier
@@ -127,6 +128,10 @@ class GeckoEngine(
         port.postMessage(JSONObject().put("type", "inject-proof"))
     }
 
+    // Kotlin @OptIn below is the real opt-in; the AndroidX lint
+    // detector does not recognize it for this Java marker annotation
+    // and reports UnsafeOptInUsageError anyway (CI 2027-01-01).
+    @SuppressLint("UnsafeOptInUsageError")
     @OptIn(ExperimentalGeckoViewApi::class)
     private fun assertAndVerifyProxyPrefs() {
         val prefs = GeckoPrefs.prefs()
