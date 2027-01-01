@@ -6,9 +6,15 @@ plugins {
 
 android {
     namespace = "com.makoa.browser"
-    // GeckoView 162 and tor-android 0.4.9.18.1 AARs both declare
-    // minCompileSdk 37 (verified from aar-metadata.properties).
-    compileSdk = 37
+    // GeckoView 162 / tor-android AARs declare minCompileSdk 37,
+    // and tor-android declares minCompileMinorSdk 2
+    // (verified from aar-metadata.properties), so compile against
+    // API 37.2 exactly.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.makoa.browser"

@@ -14,7 +14,7 @@ for line in proc.stdout:
     lines.append(line.rstrip("\n"))
 code = proc.wait()
 if code != 0:
-    pat = re.compile(r"(^e: |error:|FAILED|What went wrong|Could not|Unresolved reference|Lint found|Execution failed|Caused by:)")
+    pat = re.compile(r"(^e: |error:|FAILED|What went wrong|Could not|Unresolved reference|Lint found|Execution failed|Caused by:|requires|Dependency |^\s*\d+\.|minCompile|compile against)")
     hits = [l for l in lines if pat.search(l)]
     shown = hits[:40] if hits else lines[-40:]
     for l in shown:

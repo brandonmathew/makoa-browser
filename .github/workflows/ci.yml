@@ -29,9 +29,9 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4.0.4
         with:
-          # compileSdk 37 is forced by GeckoView 162 / tor-android
+          # compileSdk 37.2 is forced by GeckoView 162 / tor-android
           # AAR metadata; AGP 9.5 needs build-tools 36.0.0.
-          packages: "platforms;android-37.0 build-tools;36.0.0"
+          packages: "platforms;android-37.2 build-tools;36.0.0"
 
       - name: Lint
         run: python3 .github/scripts/run-gradle.py lintDebug --stacktrace
