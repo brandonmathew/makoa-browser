@@ -25,8 +25,8 @@ android {
         // libraries, but opting into Android 17 target behavior
         // (e.g. ACCESS_LOCAL_NETWORK) is a separate, deliberate step.
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0-phase1"
+        versionCode = 3
+        versionName = "0.3.0-phase2"
 
         // S25 is arm64-v8a; single-ABI keeps the Gecko+Tor+IPtProxy
         // APK size sane. Other ABIs are a later, explicit decision.
@@ -107,6 +107,7 @@ dependencies {
     implementation(libs.geckoview.arm64)
     implementation(libs.tor.android)
     implementation(libs.iptproxy)
+    implementation(libs.androidx.documentfile)
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)

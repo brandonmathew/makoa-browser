@@ -2,31 +2,58 @@
 /*
  * Makoa Bridge content script.
  *
- * Reports media elements present in the page (video/audio/img and
- * their sources) to the background script, and proves content-script
- * execution on every page. Phase 1: at Safer/Safest it also
- * enforces media tap-to-play (pause + controls, strip autoplay).
+ * Reports media elements present in the page (video/audio/img,
+ * sources, subtitle tracks, MSE blob: players) directly to the
+ * native app via sendNativeMessage, so the message sender carries
+ * this tab's GeckoSession for exact per-tab attribution. Also
+ * relays background-script webRequest detections for the same
+ * reason, and enforces media tap-to-play at Safer/Safest.
+ *
  * It adds no marker elements: a bridge marker on every page
- * would be a fingerprinting gift. The level arrives via a
- * runtime message from the background script.
+ * would be a fingerprinting gift.
  */
 
 (function () {
+  const NATIVE_APP = "makoa";
+  const seen = new Set();
+
+  function sendNative(payload) {
+    try {
+      browser.runtime.sendNativeMessage(NATIVE_APP, payload).catch(() => {});
+    } catch (e) { /* native side may not be listening yet */ }
+  }
+
   function report(url, kindHint) {
     if (!url) return;
+    let absolute;
     try {
-      const absolute = new URL(url, location.href).href;
-      browser.runtime.sendMessage({
-        type: "media-detected",
-        url: absolute,
-        kindHint: kindHint,
-      }).catch(() => {});
-    } catch (e) { /* ignore malformed URLs */ }
+      absolute = new URL(url, location.href).href;
+    } catch (e) {
+      return;
+    }
+    if (seen.has(absolute)) return;
+    seen.add(absolute);
+    sendNative({
+      type: "media-detected",
+      source: kindHint === "mse-blob" ? "mse" : "content",
+      url: absolute,
+      kindHint: kindHint,
+      pageUrl: location.href,
+      pageTitle: document.title || null,
+    });
   }
 
   function scan() {
     document.querySelectorAll("video, audio").forEach((el) => {
-      report(el.currentSrc || el.src, el.tagName.toLowerCase());
+      const src = el.currentSrc || el.src;
+      if (src && src.startsWith("blob:")) {
+        // MediaSource Extensions player: the blob URL itself is
+        // not downloadable; the HLS/DASH requests behind it are
+        // caught by webRequest and listed separately.
+        report(src, "mse-blob");
+      } else {
+        report(src, el.tagName.toLowerCase());
+      }
       el.querySelectorAll("source").forEach((s) => report(s.src, "source"));
       el.querySelectorAll("track").forEach((t) => report(t.src, "track"));
     });
@@ -56,13 +83,23 @@
       if (!el.paused) el.pause();
     });
   }
+
   browser.runtime.onMessage.addListener((message) => {
-    if (message && message.type === "security-policy") {
+    if (!message || typeof message.type !== "string") return;
+    if (message.type === "security-policy") {
       mediaTapToPlay = !!message.mediaTapToPlay;
       enforceTapToPlay();
+    } else if (message.type === "relay-media" && message.payload) {
+      // Background webRequest detection for this tab: forward to
+      // native from here so attribution is by session, and add
+      // the page title the background script cannot see.
+      const payload = Object.assign({}, message.payload, {
+        pageTitle: document.title || null,
+      });
+      sendNative(payload);
     }
   });
-  // Ask background for the current policy on load.
+
   browser.runtime.sendMessage({ type: "policy-request" })
     .then((reply) => {
       if (reply && typeof reply.mediaTapToPlay === "boolean") {
@@ -72,8 +109,7 @@
     })
     .catch(() => {});
 
-  browser.runtime.sendMessage({ type: "content-ready", url: location.href })
-    .catch(() => {});
+  sendNative({ type: "content-ready", url: location.href });
   scan();
   new MutationObserver(scheduleScan).observe(document.documentElement, {
     childList: true,

@@ -1,0 +1,850 @@
+package com.makoa.browser.downloads
+
+import android.content.Context
+import com.makoa.browser.crash.CrashLog
+import com.makoa.browser.crash.Redactor
+import com.makoa.browser.media.DetectedMedia
+import com.makoa.browser.media.MediaKind
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+private class PauseRequested : Exception()
+private class CancelRequested : Exception()
+
+/**
+ * Sequential download queue. Every byte is fetched through
+ * [TorHttpClient] (loopback Tor SOCKS, domain-name CONNECT), so
+ * there is no direct-connection path to fall back to; if Tor is
+ * not On the download pauses with an honest error instead.
+ *
+ * Partials live in app-private storage and are only moved to the
+ * save folder after size/content verification — a partial file is
+ * never presented as complete. Pause/resume/cancel/retry are
+ * supported for direct (Range) and HLS (segment index) downloads.
+ */
+class DownloadEngine(
+    context: Context,
+    private val dao: DownloadDao,
+    private val storage: DownloadStorage,
+    private val safFolderUri: () -> String?,
+    private val isTorReady: () -> Boolean,
+    private val socksPort: () -> Int,
+) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _items = MutableStateFlow<List<DownloadItem>>(emptyList())
+    val items: StateFlow<List<DownloadItem>> = _items.asStateFlow()
+
+    private val speeds = mutableMapOf<Long, Long>()
+    private val pauseRequested = mutableSetOf<Long>()
+    private val cancelRequested = mutableSetOf<Long>()
+    @Volatile private var activeId: Long? = null
+
+    private fun httpClient() = TorHttpClient(
+        socksPort = socksPort(),
+        isTorReady = isTorReady,
+    )
+
+    fun start() {
+        scope.launch {
+            // Downloads interrupted by process death resume as
+            // Paused, never as silently-complete or lost.
+            dao.all()
+                .filter {
+                    it.status == DownloadStatus.DOWNLOADING.name ||
+                        it.status == DownloadStatus.FINALIZING.name
+                }
+                .forEach {
+                    dao.update(
+                        it.copy(
+                            status = DownloadStatus.PAUSED.name,
+                            error = "Interrupted — resume to continue",
+                        ),
+                    )
+                }
+            launch { observeItems() }
+            workerLoop()
+        }
+    }
+
+    private suspend fun observeItems() {
+        dao.observeAll().collect { records ->
+            _items.value = records.map { it.toItem(speeds[it.id] ?: 0) }
+        }
+    }
+
+    // --- Public controls -------------------------------------------
+
+    fun enqueueDetected(media: DetectedMedia, variantUri: String? = null) {
+        val fileName = when (media.kind) {
+            MediaKind.HLS -> Filenames.withExtension(
+                Filenames.sanitize(
+                    media.pageTitle?.takeIf { it.isNotBlank() } ?: "stream",
+                    "stream",
+                ),
+                "mp4",
+                replace = true,
+            )
+            else -> Filenames.derive(
+                url = media.url,
+                contentDisposition = null,
+                mimeType = media.mimeType,
+                fallbackStem = fallbackStem(media.kind),
+            )
+        }
+        enqueue(
+            url = media.url,
+            kind = media.kind,
+            fileName = fileName,
+            pageTitle = media.pageTitle,
+            mimeType = media.mimeType,
+            variantUri = variantUri,
+            totalBytes = media.contentLength ?: -1,
+        )
+    }
+
+    fun enqueue(
+        url: String,
+        kind: MediaKind,
+        fileName: String,
+        pageTitle: String? = null,
+        mimeType: String? = null,
+        variantUri: String? = null,
+        totalBytes: Long = -1,
+    ) {
+        scope.launch {
+            dao.insert(
+                DownloadRecord(
+                    url = url,
+                    kind = kind.name,
+                    fileName = Filenames.sanitize(fileName),
+                    totalBytes = totalBytes,
+                    mimeType = mimeType,
+                    pageTitle = pageTitle,
+                    variantUri = variantUri,
+                ),
+            )
+        }
+    }
+
+    fun pause(id: Long) {
+        scope.launch {
+            if (activeId == id) {
+                synchronized(pauseRequested) { pauseRequested += id }
+            } else {
+                dao.byId(id)?.let { record ->
+                    if (record.status == DownloadStatus.QUEUED.name) {
+                        dao.update(
+                            record.copy(status = DownloadStatus.PAUSED.name),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun resume(id: Long) = requeue(id)
+
+    fun retry(id: Long) = requeue(id)
+
+    private fun requeue(id: Long) {
+        scope.launch {
+            synchronized(pauseRequested) { pauseRequested -= id }
+            synchronized(cancelRequested) { cancelRequested -= id }
+            dao.byId(id)?.let { record ->
+                val from = DownloadStatus.fromName(record.status)
+                if (DownloadStateMachine.canTransition(from, DownloadStatus.QUEUED)) {
+                    dao.update(
+                        record.copy(
+                            status = DownloadStatus.QUEUED.name,
+                            error = null,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancel(id: Long) {
+        scope.launch {
+            if (activeId == id) {
+                synchronized(cancelRequested) { cancelRequested += id }
+            } else {
+                dao.byId(id)?.let { record ->
+                    dao.update(
+                        record.copy(
+                            status = DownloadStatus.CANCELED.name,
+                            error = null,
+                        ),
+                    )
+                    storage.deletePartial(id)
+                }
+            }
+        }
+    }
+
+    /** Deletes the record and any partial; saved files are kept. */
+    fun delete(id: Long) {
+        scope.launch {
+            if (activeId == id) {
+                synchronized(cancelRequested) { cancelRequested += id }
+                delay(300)
+            }
+            storage.deletePartial(id)
+            dao.delete(id)
+        }
+    }
+
+    fun clearFinished() {
+        scope.launch { dao.clearFinished() }
+    }
+
+    // --- HLS/DASH inspection for the picker -------------------------
+
+    suspend fun fetchHlsMaster(url: String): HlsMasterPlaylist =
+        withContext(Dispatchers.IO) {
+            val (response, bytes) = httpClient().getBytes(url)
+            response.close()
+            val text = bytes.toString(Charsets.UTF_8)
+            if (HlsPlaylist.isMasterPlaylist(text)) {
+                HlsPlaylist.parseMaster(text, url)
+            } else {
+                // A media playlist directly: one implicit variant.
+                HlsMasterPlaylist(
+                    variants = listOf(HlsVariant(uri = url)),
+                    renditions = emptyList(),
+                    hasDrm = HlsPlaylist.parseMedia(text, url).hasDrm,
+                )
+            }
+        }
+
+    suspend fun fetchDashInfo(url: String): DashManifestInfo =
+        withContext(Dispatchers.IO) {
+            val (response, bytes) = httpClient().getBytes(url)
+            response.close()
+            DashManifest.parse(bytes.toString(Charsets.UTF_8))
+        }
+
+    // --- Worker ------------------------------------------------------
+
+    private suspend fun workerLoop() {
+        while (true) {
+            val next = dao.all()
+                .filter { it.status == DownloadStatus.QUEUED.name }
+                .minByOrNull { it.createdAtMs }
+            if (next == null) {
+                delay(500)
+                continue
+            }
+            activeId = next.id
+            try {
+                runDownload(next)
+            } catch (e: PauseRequested) {
+                updateRecord(next.id) {
+                    it.copy(status = DownloadStatus.PAUSED.name, error = null)
+                }
+            } catch (e: CancelRequested) {
+                storage.deletePartial(next.id)
+                updateRecord(next.id) {
+                    it.copy(status = DownloadStatus.CANCELED.name, error = null)
+                }
+            } catch (e: TorNotReadyException) {
+                updateRecord(next.id) {
+                    it.copy(
+                        status = DownloadStatus.PAUSED.name,
+                        error = "Tor is not connected — resume when Tor is on. " +
+                            "Downloads never go direct.",
+                    )
+                }
+            } catch (e: Exception) {
+                val message = Redactor.redact(
+                    e.message ?: "Download failed (${e.javaClass.simpleName})",
+                )
+                CrashLog.logError(appContext, "download", message)
+                updateRecord(next.id) {
+                    it.copy(status = DownloadStatus.FAILED.name, error = message)
+                }
+            } finally {
+                speeds.remove(next.id)
+                synchronized(pauseRequested) { pauseRequested -= next.id }
+                synchronized(cancelRequested) { cancelRequested -= next.id }
+                activeId = null
+                refreshSpeeds()
+            }
+        }
+    }
+
+    private suspend fun runDownload(record: DownloadRecord) {
+        if (!isTorReady()) throw TorNotReadyException()
+        val kind = runCatching { MediaKind.valueOf(record.kind) }
+            .getOrDefault(MediaKind.UNKNOWN)
+        updateRecord(record.id) {
+            it.copy(status = DownloadStatus.DOWNLOADING.name, error = null)
+        }
+        when (kind) {
+            MediaKind.HLS -> runHls(record)
+            MediaKind.DASH -> throw IOException(
+                "DASH downloads are not supported yet — the manifest " +
+                    "was detected, but Makoa cannot save DASH streams " +
+                    "in this phase.",
+            )
+            else -> runDirect(record, kind)
+        }
+    }
+
+    // --- Direct downloads ---------------------------------------------
+
+    private suspend fun runDirect(record: DownloadRecord, kind: MediaKind) {
+        val partial = storage.partialFile(record.id)
+        var offset = if (partial.exists()) partial.length() else 0L
+        val client = httpClient()
+        var response = client.get(
+            record.url,
+            rangeStart = offset.takeIf { it > 0 },
+        )
+        try {
+            if (offset > 0 && response.status == 200) {
+                // Server ignored Range: restart from zero honestly.
+                offset = 0
+            }
+            if (response.status == 416 && offset > 0) {
+                // Already have the whole file.
+                finalize(record, partial, record.fileName, record.mimeType)
+                return
+            }
+            if (response.status !in 200..299) {
+                throw HttpStatusException(response.status)
+            }
+            MediaContentVerification.verify(kind, response.contentType)
+            val total = totalFromResponse(response, offset)
+            val fileName = Filenames.derive(
+                url = response.finalUrl,
+                contentDisposition = response.contentDisposition,
+                mimeType = response.contentType ?: record.mimeType,
+                fallbackStem = fallbackStem(kind),
+            )
+            updateRecord(record.id) {
+                it.copy(
+                    fileName = fileName,
+                    totalBytes = total,
+                    bytesDownloaded = offset,
+                    mimeType = response.contentType ?: it.mimeType,
+                    partialPath = partial.absolutePath,
+                )
+            }
+            val written = copyStream(
+                input = response.body,
+                outputFile = partial,
+                append = offset > 0,
+                downloadId = record.id,
+                alreadyHave = offset,
+                totalBytes = total,
+            )
+            val finalBytes = offset + written
+            if (total > 0 && finalBytes < total) {
+                throw IOException(
+                    "Connection ended early ($finalBytes of $total bytes) — retry to resume",
+                )
+            }
+            finalize(
+                record.copy(fileName = fileName),
+                partial,
+                fileName,
+                response.contentType ?: record.mimeType,
+            )
+        } finally {
+            response.close()
+        }
+    }
+
+    private fun totalFromResponse(
+        response: TorHttpClient.Response,
+        offset: Long,
+    ): Long {
+        // Content-Range: bytes start-end/total
+        val range = response.header("content-range")
+        val total = range?.substringAfterLast('/')?.toLongOrNull()
+        if (total != null && total > 0) return total
+        val length = response.contentLength
+        return if (length >= 0) offset + length else -1
+    }
+
+    // --- HLS downloads --------------------------------------------------
+
+    private data class HlsProgress(
+        var videoSegmentsDone: Int = 0,
+        var audioSegmentsDone: Int = 0,
+        var videoBytes: Long = 0,
+        var audioBytes: Long = 0,
+    )
+
+    private suspend fun runHls(record: DownloadRecord) {
+        val client = httpClient()
+        // Resolve variant + optional separate audio rendition.
+        var variantUri = record.variantUri
+        var audioUri: String? = null
+        if (variantUri == null) {
+            val master = fetchHlsMaster(record.url)
+            if (master.hasDrm) {
+                throw IOException("This stream is DRM-protected and cannot be downloaded")
+            }
+            val variant = master.bestVariant()
+                ?: throw IOException("No playable variant in HLS playlist")
+            variantUri = variant.uri
+            audioUri = master.audioRenditionFor(variant)?.uri
+        }
+        val videoPlaylist = fetchMediaPlaylist(client, variantUri)
+        val audioPlaylist = audioUri?.let { fetchMediaPlaylist(client, it) }
+        if (videoPlaylist.isLive || audioPlaylist?.isLive == true) {
+            throw IOException(
+                "This is a live stream — it has no finished file to download",
+            )
+        }
+        if (videoPlaylist.hasDrm || audioPlaylist?.hasDrm == true) {
+            throw IOException("This stream is DRM-protected and cannot be downloaded")
+        }
+        if (videoPlaylist.segments.isEmpty()) {
+            throw IOException("HLS playlist contains no segments")
+        }
+
+        val videoPartial = storage.partialFile(record.id)
+        val audioPartial = storage.partialFile(record.id, "audio.part")
+        val progress = loadHlsProgress(record.id)
+        truncateTo(videoPartial, progress.videoBytes)
+        truncateTo(audioPartial, progress.audioBytes)
+
+        val totalSegments = videoPlaylist.segments.size +
+            (audioPlaylist?.segments?.size ?: 0) +
+            (if (videoPlaylist.initSegmentUri != null) 1 else 0) +
+            (if (audioPlaylist?.initSegmentUri != null) 1 else 0)
+        updateRecord(record.id) {
+            it.copy(
+                segmentsTotal = totalSegments,
+                segmentsDone = progress.videoSegmentsDone + progress.audioSegmentsDone,
+                bytesDownloaded = progress.videoBytes + progress.audioBytes,
+                partialPath = videoPartial.absolutePath,
+            )
+        }
+
+        downloadPlaylistSegments(
+            client = client,
+            playlist = videoPlaylist,
+            outputFile = videoPartial,
+            alreadyDone = progress.videoSegmentsDone,
+            downloadId = record.id,
+            onSegmentDone = { done, bytes ->
+                progress.videoSegmentsDone = done
+                progress.videoBytes = bytes
+                saveHlsProgress(record.id, progress)
+                persistHlsProgress(record.id, progress, totalSegments)
+            },
+        )
+        if (audioPlaylist != null) {
+            downloadPlaylistSegments(
+                client = client,
+                playlist = audioPlaylist,
+                outputFile = audioPartial,
+                alreadyDone = progress.audioSegmentsDone,
+                downloadId = record.id,
+                onSegmentDone = { done, bytes ->
+                    progress.audioSegmentsDone = done
+                    progress.audioBytes = bytes
+                    saveHlsProgress(record.id, progress)
+                    persistHlsProgress(record.id, progress, totalSegments)
+                },
+            )
+        }
+
+        // Finalize: remux to MP4, honest .ts fallback for TS input.
+        updateRecord(record.id) {
+            it.copy(status = DownloadStatus.FINALIZING.name)
+        }
+        val inputs = mutableListOf(videoPartial)
+        if (audioPlaylist != null) inputs += audioPartial
+        val remuxOutput = storage.partialFile(record.id, "remux.mp4")
+        val mp4Name = Filenames.withExtension(record.fileName, "mp4", replace = true)
+        try {
+            Remuxer.remuxToMp4(inputs, remuxOutput)
+            val savedUri = storage.finalizeDownload(
+                remuxOutput,
+                mp4Name,
+                "video/mp4",
+                safFolderUri(),
+            )
+            storage.deletePartial(record.id)
+            completeRecord(record.id, mp4Name, savedUri, note = null)
+        } catch (e: IOException) {
+            if (audioPlaylist != null) {
+                // Saving video without its separate audio would be a
+                // silently broken file: fail, keep partials for retry.
+                throw IOException(
+                    "Could not combine separate audio/video streams into MP4 " +
+                        "(${Redactor.redact(e.message ?: "remux failed")})",
+                )
+            }
+            val isFmp4 = videoPlaylist.initSegmentUri != null
+            val fallbackName = Filenames.withExtension(
+                record.fileName,
+                if (isFmp4) "mp4" else "ts",
+                replace = true,
+            )
+            val savedUri = storage.finalizeDownload(
+                videoPartial,
+                fallbackName,
+                if (isFmp4) "video/mp4" else "video/mp2t",
+                safFolderUri(),
+            )
+            storage.deletePartial(record.id)
+            completeRecord(
+                record.id,
+                fallbackName,
+                savedUri,
+                note = if (isFmp4) {
+                    null
+                } else {
+                    "Saved as .ts — MP4 remux unavailable for this stream"
+                },
+            )
+        }
+    }
+
+    private fun fetchMediaPlaylist(
+        client: TorHttpClient,
+        url: String,
+    ): HlsMediaPlaylist {
+        val (response, bytes) = client.getBytes(url)
+        response.close()
+        return HlsPlaylist.parseMedia(bytes.toString(Charsets.UTF_8), url)
+    }
+
+    private suspend fun downloadPlaylistSegments(
+        client: TorHttpClient,
+        playlist: HlsMediaPlaylist,
+        outputFile: File,
+        alreadyDone: Int,
+        downloadId: Long,
+        onSegmentDone: suspend (done: Int, totalBytes: Long) -> Unit,
+    ) {
+        var done = alreadyDone
+        // Init segment counts as segment zero when present and not
+        // yet fetched (tracked inside alreadyDone by the caller
+        // convention: done includes it once written).
+        val initUri = playlist.initSegmentUri
+        val segmentOffset = if (initUri != null) 1 else 0
+        if (initUri != null && done == 0) {
+            checkControl(downloadId)
+            fetchSegmentToFile(
+                client = client,
+                url = initUri,
+                rangeStart = playlist.initByteRangeOffset,
+                rangeLength = playlist.initByteRangeLength,
+                key = null,
+                mediaSequence = 0,
+                outputFile = outputFile,
+                append = false,
+                downloadId = downloadId,
+            )
+            done = 1
+            onSegmentDone(done, outputFile.length())
+        }
+        val keyCache = mutableMapOf<String, ByteArray>()
+        for ((index, segment) in playlist.segments.withIndex()) {
+            val segmentNumber = index + segmentOffset
+            if (segmentNumber < done) continue
+            checkControl(downloadId)
+            val segmentStartLength = outputFile.length()
+            var attempt = 0
+            while (true) {
+                try {
+                    val keyBytes = segment.key
+                        ?.takeIf { it.isAes128 }
+                        ?.let { key ->
+                            val keyUri = key.uri
+                                ?: throw IOException("Encrypted segment has no key URI")
+                            keyCache.getOrPut(keyUri) {
+                                val (resp, bytes) = client.getBytes(keyUri, maxBytes = 1024)
+                                resp.close()
+                                if (bytes.size != 16) {
+                                    throw IOException("HLS decryption key is not 16 bytes")
+                                }
+                                bytes
+                            }
+                        }
+                    // Discard any partial attempt of this segment.
+                    truncateTo(outputFile, segmentStartLength)
+                    fetchSegmentToFile(
+                        client = client,
+                        url = segment.uri,
+                        rangeStart = segment.byteRangeOffset,
+                        rangeLength = segment.byteRangeLength,
+                        key = if (keyBytes != null && segment.key != null) {
+                            keyBytes to HlsPlaylist.ivForSegment(
+                                segment.key,
+                                segment.mediaSequence,
+                            )
+                        } else {
+                            null
+                        },
+                        mediaSequence = segment.mediaSequence,
+                        outputFile = outputFile,
+                        append = true,
+                        downloadId = downloadId,
+                    )
+                    break
+                } catch (e: PauseRequested) {
+                    throw e
+                } catch (e: CancelRequested) {
+                    throw e
+                } catch (e: TorNotReadyException) {
+                    throw e
+                } catch (e: Exception) {
+                    attempt++
+                    if (attempt >= 3) throw e
+                    delay(1_000L * attempt)
+                    checkControl(downloadId)
+                }
+            }
+            done = segmentNumber + 1
+            onSegmentDone(done, outputFile.length())
+        }
+    }
+
+    private fun fetchSegmentToFile(
+        client: TorHttpClient,
+        url: String,
+        rangeStart: Long?,
+        rangeLength: Long?,
+        key: Pair<ByteArray, ByteArray>?,
+        mediaSequence: Long,
+        outputFile: File,
+        append: Boolean,
+        downloadId: Long,
+    ) {
+        val rangeEnd = if (rangeStart != null && rangeLength != null) {
+            rangeStart + rangeLength - 1
+        } else {
+            null
+        }
+        val response = client.get(
+            url,
+            rangeStart = rangeStart,
+            rangeEnd = rangeEnd,
+        )
+        try {
+            if (response.status !in 200..299) {
+                throw HttpStatusException(response.status)
+            }
+            if (rangeStart != null && response.status == 200 && rangeLength != null) {
+                // Server ignored the byte range; the body is the
+                // whole file, not this segment. Refuse rather than
+                // corrupt the stream.
+                throw IOException("Server ignored byte-range request for segment")
+            }
+            var input: InputStream = response.body
+            if (key != null) {
+                val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    SecretKeySpec(key.first, "AES"),
+                    IvParameterSpec(key.second),
+                )
+                input = CipherInputStream(input, cipher)
+            }
+            FileOutputStream(outputFile, append).use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    checkControl(downloadId)
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    output.write(buffer, 0, read)
+                }
+                output.flush()
+            }
+        } finally {
+            response.close()
+        }
+    }
+
+    // --- Shared helpers -------------------------------------------------
+
+    private suspend fun copyStream(
+        input: InputStream,
+        outputFile: File,
+        append: Boolean,
+        downloadId: Long,
+        alreadyHave: Long,
+        totalBytes: Long,
+    ): Long {
+        var written = 0L
+        var lastPersistMs = 0L
+        var lastBytes = alreadyHave
+        var lastTimeMs = System.currentTimeMillis()
+        FileOutputStream(outputFile, append).use { output ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                checkControl(downloadId)
+                val read = input.read(buffer)
+                if (read < 0) break
+                output.write(buffer, 0, read)
+                written += read
+                val now = System.currentTimeMillis()
+                if (now - lastTimeMs >= 1_000) {
+                    val speed = (alreadyHave + written - lastBytes) * 1000 /
+                        (now - lastTimeMs).coerceAtLeast(1)
+                    speeds[downloadId] = speed
+                    lastBytes = alreadyHave + written
+                    lastTimeMs = now
+                    refreshSpeeds()
+                }
+                if (now - lastPersistMs >= 2_000) {
+                    lastPersistMs = now
+                    updateRecord(downloadId) {
+                        it.copy(bytesDownloaded = alreadyHave + written)
+                    }
+                }
+            }
+            output.flush()
+        }
+        updateRecord(downloadId) {
+            it.copy(bytesDownloaded = alreadyHave + written)
+        }
+        return written
+    }
+
+    private suspend fun finalize(
+        record: DownloadRecord,
+        partial: File,
+        fileName: String,
+        mimeType: String?,
+    ) {
+        updateRecord(record.id) {
+            it.copy(status = DownloadStatus.FINALIZING.name)
+        }
+        val savedUri = storage.finalizeDownload(
+            partial,
+            fileName,
+            mimeType,
+            safFolderUri(),
+        )
+        storage.deletePartial(record.id)
+        completeRecord(record.id, fileName, savedUri, note = null)
+    }
+
+    private suspend fun completeRecord(
+        id: Long,
+        fileName: String,
+        savedUri: String,
+        note: String?,
+    ) {
+        updateRecord(id) {
+            it.copy(
+                status = DownloadStatus.COMPLETED.name,
+                fileName = fileName,
+                savedUri = savedUri,
+                note = note,
+                error = null,
+                completedAtMs = System.currentTimeMillis(),
+                segmentsDone = it.segmentsTotal,
+            )
+        }
+    }
+
+    private fun checkControl(downloadId: Long) {
+        synchronized(cancelRequested) {
+            if (downloadId in cancelRequested) throw CancelRequested()
+        }
+        synchronized(pauseRequested) {
+            if (downloadId in pauseRequested) throw PauseRequested()
+        }
+        if (!isTorReady()) throw TorNotReadyException()
+    }
+
+    private suspend fun updateRecord(
+        id: Long,
+        transform: (DownloadRecord) -> DownloadRecord,
+    ) {
+        dao.byId(id)?.let { dao.update(transform(it)) }
+    }
+
+    private fun refreshSpeeds() {
+        _items.update { items ->
+            items.map { it.copy(speedBytesPerSec = speeds[it.id] ?: 0) }
+        }
+    }
+
+    private fun persistHlsProgress(
+        id: Long,
+        progress: HlsProgress,
+        totalSegments: Int,
+    ) {
+        scope.launch {
+            updateRecord(id) {
+                it.copy(
+                    segmentsDone =
+                        progress.videoSegmentsDone + progress.audioSegmentsDone,
+                    segmentsTotal = totalSegments,
+                    bytesDownloaded = progress.videoBytes + progress.audioBytes,
+                )
+            }
+        }
+    }
+
+    private fun hlsStateFile(id: Long): File =
+        storage.partialFile(id, "state")
+
+    private fun loadHlsProgress(id: Long): HlsProgress {
+        val file = hlsStateFile(id)
+        if (!file.exists()) return HlsProgress()
+        val parts = runCatching { file.readText().trim().split(',') }
+            .getOrDefault(emptyList())
+        if (parts.size != 4) return HlsProgress()
+        return HlsProgress(
+            videoSegmentsDone = parts[0].toIntOrNull() ?: 0,
+            audioSegmentsDone = parts[1].toIntOrNull() ?: 0,
+            videoBytes = parts[2].toLongOrNull() ?: 0,
+            audioBytes = parts[3].toLongOrNull() ?: 0,
+        )
+    }
+
+    private fun saveHlsProgress(id: Long, progress: HlsProgress) {
+        runCatching {
+            hlsStateFile(id).writeText(
+                "${progress.videoSegmentsDone},${progress.audioSegmentsDone}," +
+                    "${progress.videoBytes},${progress.audioBytes}",
+            )
+        }
+    }
+
+    private fun truncateTo(file: File, length: Long) {
+        if (!file.exists()) return
+        if (file.length() > length) {
+            java.io.RandomAccessFile(file, "rw").use { it.setLength(length) }
+        }
+    }
+
+    private fun fallbackStem(kind: MediaKind): String = when (kind) {
+        MediaKind.VIDEO_FILE, MediaKind.HLS, MediaKind.DASH -> "video"
+        MediaKind.AUDIO_FILE -> "audio"
+        MediaKind.IMAGE -> "image"
+        MediaKind.SUBTITLE -> "subtitles"
+        MediaKind.UNKNOWN -> "download"
+    }
+
+}

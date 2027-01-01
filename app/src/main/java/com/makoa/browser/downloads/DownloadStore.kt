@@ -1,0 +1,132 @@
+package com.makoa.browser.downloads
+
+import android.content.Context
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.Update
+import com.makoa.browser.media.MediaKind
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * Download records. Separate database from bookmarks so schema
+ * changes here can never endanger them. Records are the download
+ * list only — user-clearable, and never browsing history (no page
+ * URLs are stored; page title is kept for display only).
+ */
+@Entity(tableName = "downloads")
+data class DownloadRecord(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val url: String,
+    val kind: String,
+    val fileName: String,
+    val status: String = DownloadStatus.QUEUED.name,
+    val bytesDownloaded: Long = 0,
+    val totalBytes: Long = -1,
+    val segmentsDone: Int = 0,
+    val segmentsTotal: Int = 0,
+    val error: String? = null,
+    val note: String? = null,
+    val savedUri: String? = null,
+    val mimeType: String? = null,
+    val pageTitle: String? = null,
+    val variantUri: String? = null,
+    /** Partial-file path inside app-private storage, while resumable. */
+    val partialPath: String? = null,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val completedAtMs: Long = 0,
+) {
+    fun toItem(speedBytesPerSec: Long = 0): DownloadItem = DownloadItem(
+        id = id,
+        url = url,
+        kind = runCatching { MediaKind.valueOf(kind) }.getOrDefault(MediaKind.UNKNOWN),
+        fileName = fileName,
+        status = DownloadStatus.fromName(status),
+        bytesDownloaded = bytesDownloaded,
+        totalBytes = totalBytes,
+        segmentsDone = segmentsDone,
+        segmentsTotal = segmentsTotal,
+        speedBytesPerSec = speedBytesPerSec,
+        error = error,
+        note = note,
+        savedUri = savedUri,
+        mimeType = mimeType,
+        pageTitle = pageTitle,
+        variantUri = variantUri,
+        createdAtMs = createdAtMs,
+        completedAtMs = completedAtMs,
+    )
+}
+
+fun DownloadItem.toRecord(partialPath: String? = null): DownloadRecord =
+    DownloadRecord(
+        id = id,
+        url = url,
+        kind = kind.name,
+        fileName = fileName,
+        status = status.name,
+        bytesDownloaded = bytesDownloaded,
+        totalBytes = totalBytes,
+        segmentsDone = segmentsDone,
+        segmentsTotal = segmentsTotal,
+        error = error,
+        note = note,
+        savedUri = savedUri,
+        mimeType = mimeType,
+        pageTitle = pageTitle,
+        variantUri = variantUri,
+        partialPath = partialPath,
+        createdAtMs = createdAtMs,
+        completedAtMs = completedAtMs,
+    )
+
+@Dao
+interface DownloadDao {
+    @Query("SELECT * FROM downloads ORDER BY createdAtMs DESC")
+    fun observeAll(): Flow<List<DownloadRecord>>
+
+    @Query("SELECT * FROM downloads ORDER BY createdAtMs DESC")
+    suspend fun all(): List<DownloadRecord>
+
+    @Query("SELECT * FROM downloads WHERE id = :id")
+    suspend fun byId(id: Long): DownloadRecord?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(record: DownloadRecord): Long
+
+    @Update
+    suspend fun update(record: DownloadRecord)
+
+    @Query("DELETE FROM downloads WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query(
+        "DELETE FROM downloads WHERE status IN ('COMPLETED','FAILED','CANCELED')",
+    )
+    suspend fun clearFinished()
+}
+
+@Database(entities = [DownloadRecord::class], version = 1, exportSchema = false)
+abstract class DownloadDatabase : RoomDatabase() {
+    abstract fun downloadDao(): DownloadDao
+
+    companion object {
+        @Volatile
+        private var instance: DownloadDatabase? = null
+
+        fun get(context: Context): DownloadDatabase =
+            instance ?: synchronized(this) {
+                instance ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    DownloadDatabase::class.java,
+                    "makoa-downloads.db",
+                ).build().also { instance = it }
+            }
+    }
+}

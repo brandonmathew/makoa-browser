@@ -10,13 +10,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -95,6 +92,10 @@ fun MakoaShell(
     onClearFind: () -> Unit,
     onNewIdentity: () -> Unit,
     onRetryTor: () -> Unit,
+    onDownloadMedia: (com.makoa.browser.media.DetectedMedia) -> Unit = {},
+    onCopyMediaUrl: (com.makoa.browser.media.DetectedMedia) -> Unit = {},
+    onOpenMediaUrl: (com.makoa.browser.media.DetectedMedia) -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
     geckoSession: GeckoSession? = null,
     initialFindVisible: Boolean = false,
     initialMediaVisible: Boolean = false,
@@ -227,6 +228,16 @@ fun MakoaShell(
                                 onClick = {
                                     menuOpen = false
                                     onOpenBookmarks()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Downloads") },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    onOpenDownloads()
                                 },
                             )
                             DropdownMenuItem(
@@ -432,9 +443,22 @@ fun MakoaShell(
     }
 
     if (mediaVisible) {
-        DetectedMediaDialog(
-            browserState = browserState,
+        MediaListDialog(
+            media = browserState.activeTab.detectedMedia,
             onDismiss = { mediaVisible = false },
+            onDownload = { media ->
+                mediaVisible = false
+                onDownloadMedia(media)
+            },
+            onCopyUrl = onCopyMediaUrl,
+            onOpenUrl = { media ->
+                mediaVisible = false
+                onOpenMediaUrl(media)
+            },
+            onOpenDownloads = {
+                mediaVisible = false
+                onOpenDownloads()
+            },
         )
     }
 
@@ -566,76 +590,6 @@ private fun MediaBadge(count: Int, onClick: () -> Unit) {
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(28.dp),
             )
-        }
-    }
-}
-
-@Composable
-private fun DetectedMediaDialog(
-    browserState: BrowserState,
-    onDismiss: () -> Unit,
-) {
-    val media = browserState.activeTab.detectedMedia
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-        ) {
-            Column(modifier = Modifier.padding(MakoaSpacing.lg)) {
-                Text(
-                    text = "Detected media",
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Spacer(Modifier.height(MakoaSpacing.xs))
-                if (media.isEmpty()) {
-                    Text(
-                        text = "No media detected on this page yet. " +
-                            "Play a video or audio stream and it will " +
-                            "appear here.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                        items(media) { item ->
-                            Column(
-                                modifier = Modifier.padding(
-                                    vertical = MakoaSpacing.xs,
-                                ),
-                            ) {
-                                Text(
-                                    text = item.kind.name.replace('_', ' '),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                )
-                                Text(
-                                    text = item.url,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            HorizontalDivider()
-                        }
-                    }
-                    Spacer(Modifier.height(MakoaSpacing.xs))
-                    Text(
-                        text = "Downloading detected media arrives in " +
-                            "the media phase.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(MakoaSpacing.md))
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.End),
-                ) {
-                    Text("Close")
-                }
-            }
         }
     }
 }

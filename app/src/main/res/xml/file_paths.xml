@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Completed downloads in the app external Downloads dir,
+         shared read-only with viewer apps via FileProvider. -->
+    <external-files-path
+        name="downloads"
+        path="Download/" />
+    <files-path
+        name="internal_downloads"
+        path="downloads/" />
+</paths>

@@ -6,6 +6,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import com.makoa.browser.media.DetectedMedia
 import com.makoa.browser.media.MediaClassifier
+import com.makoa.browser.media.MediaAttribution
 import com.makoa.browser.media.MediaKind
 import com.makoa.browser.settings.SecurityLevel
 import com.makoa.browser.tabs.TabState
@@ -59,6 +60,13 @@ data class BrowserState(
 class GeckoEngine(
     context: Context,
     private val isTorReady: () -> Boolean,
+    /** Page-initiated download (external response) -> download manager. */
+    private val onExternalDownload: (
+        url: String,
+        fileName: String?,
+        mimeType: String?,
+        contentLength: Long,
+    ) -> Unit = { _, _, _, _ -> },
 ) {
     private val appContext = context.applicationContext
 
@@ -412,7 +420,7 @@ class GeckoEngine(
         ): GeckoResult<Any>? {
             val json = message as? JSONObject ?: return GeckoResult.fromValue(false)
             when (json.optString("type")) {
-                "media-detected" -> onMediaDetected(json)
+                "media-detected" -> onMediaDetected(json, sender)
                 "content-ready" -> _state.update {
                     it.copy(contentScriptProofCount = it.contentScriptProofCount + 1)
                 }
@@ -447,31 +455,56 @@ class GeckoEngine(
         }
     }
 
-    private fun onMediaDetected(json: JSONObject) {
+    private fun onMediaDetected(
+        json: JSONObject,
+        sender: WebExtension.MessageSender,
+    ) {
         val url = json.optString("url").takeIf { it.isNotEmpty() } ?: return
         val mimeType = json.optString("mimeType").takeIf { it.isNotEmpty() }
-        val kind = MediaClassifier.classify(url, mimeType)
-        if (kind == MediaKind.UNKNOWN) return
+        val kindHint = json.optString("kindHint").takeIf { it.isNotEmpty() }
+        var kind = MediaClassifier.classify(url, mimeType)
+        if (kind == MediaKind.UNKNOWN) {
+            kind = when (kindHint) {
+                // MSE blob player: listed so the user knows a stream
+                // is playing; not itself downloadable.
+                "mse-blob", "video" -> MediaKind.VIDEO_FILE
+                "audio" -> MediaKind.AUDIO_FILE
+                "img" -> MediaKind.IMAGE
+                "track" -> MediaKind.SUBTITLE
+                else -> return
+            }
+        }
         val pageUrl = json.optString("pageUrl").takeIf { it.isNotEmpty() }
-        // Extension tab ids don't map to Makoa tab ids; attribute by
-        // page URL when possible, else the active tab (Phase 2
-        // refines this with a per-session token).
-        val tabId = _state.value.tabsState.tabs
-            .firstOrNull { pageUrl != null && it.url == pageUrl }?.id
-            ?: _state.value.tabsState.activeTabId
+        // Exact attribution when the message came from (or was
+        // relayed through) a tab's content script: sender.session
+        // is that tab's GeckoSession. Fallback: page URL, then
+        // active tab (JS-off pages with no content script).
+        val sessionTabId = sender.session?.let { session ->
+            sessions.entries.firstOrNull { it.value === session }?.key
+        }
+        val tabId = MediaAttribution.resolveTabId(
+            sessionTabId = sessionTabId,
+            pageUrl = pageUrl,
+            tabs = _state.value.tabsState.tabs.map { it.id to it.url },
+            activeTabId = _state.value.tabsState.activeTabId,
+        )
         val detected = DetectedMedia(
             url = url,
             kind = kind,
             mimeType = mimeType,
             contentLength = json.optLong("contentLength", -1L).takeIf { it >= 0 },
             pageUrl = pageUrl,
+            pageTitle = json.optString("pageTitle").takeIf { it.isNotEmpty() }
+                ?: _state.value.tabsState.tabs
+                    .firstOrNull { it.id == tabId }?.title
+                    ?.takeIf { it.isNotEmpty() },
+            source = json.optString("source").takeIf { it.isNotEmpty() }
+                ?: "webRequest",
         )
         updateTab(tabId) { tab ->
-            if (tab.detectedMedia.any { it.url == url }) {
-                tab
-            } else {
-                tab.copy(detectedMedia = tab.detectedMedia + detected)
-            }
+            tab.copy(
+                detectedMedia = MediaAttribution.merge(tab.detectedMedia, detected),
+            )
         }
     }
 
@@ -610,6 +643,36 @@ class GeckoEngine(
 
             override fun onCloseRequest(session: GeckoSession) {
                 closeTab(tabId)
+            }
+
+            override fun onExternalResponse(
+                session: GeckoSession,
+                response: org.mozilla.geckoview.WebResponse,
+            ) {
+                // Page-initiated download: hand the URL to the
+                // download manager, which re-fetches over Tor
+                // SOCKS (fail-closed, resumable). The Gecko body
+                // stream is closed unused; one-time URLs may
+                // therefore fail on re-fetch — documented in
+                // docs/PHASE2.md.
+                fun header(name: String): String? = response.headers.entries
+                    .firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+                runCatching { response.body?.close() }
+                if (!isTorReady()) {
+                    updateTab(tabId) {
+                        it.copy(
+                            lastError = "Download blocked: Tor is not connected",
+                        )
+                    }
+                    return
+                }
+                onExternalDownload(
+                    response.uri,
+                    com.makoa.browser.downloads.Filenames
+                        .fromContentDisposition(header("Content-Disposition")),
+                    header("Content-Type"),
+                    header("Content-Length")?.toLongOrNull() ?: -1L,
+                )
             }
         }
 

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Makoa Bridge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Built-in bridge for Makoa Browser: media detection, security-level script policy, userscript injection, and native messaging. Not a user-installable extension.",
   "browser_specific_settings": {
     "gecko": {

@@ -63,6 +63,25 @@ object CrashLog {
         }
     }
 
+    /**
+     * Appends a redacted one-line error (download/Tor/scraper
+     * failures) to the rolling log. Callers pass messages without
+     * URLs; Redactor strips any that slip through.
+     */
+    fun logError(context: Context, tag: String, message: String) {
+        try {
+            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US)
+                .format(Date())
+            val line = Redactor.redact("[$stamp] [$tag] $message")
+            val main = File(logDir(context), MAIN_LOG)
+            main.appendText(line)
+            main.appendText("\n")
+            trimIfNeeded(main)
+        } catch (_: Throwable) {
+            // Logging must never crash the caller.
+        }
+    }
+
     private fun trimIfNeeded(file: File) {
         try {
             if (file.length() <= MAX_LOG_BYTES) return

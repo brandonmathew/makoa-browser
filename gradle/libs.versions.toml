@@ -27,6 +27,14 @@ ksp = "2.3.16"
 junit = "4.13.2"
 robolectric = "4.18.1"
 roborazzi = "1.85.0"
+# DocumentFile 1.1.0 latest stable in Google Maven metadata
+# (verified 2027-01-01); SAF save-folder access for downloads.
+documentfile = "1.1.0"
+# Media3 Transformer 1.11.2 is the latest stable (Google Maven
+# metadata, verified 2027-01-01) but is deliberately NOT a
+# dependency: HLS remux uses platform MediaExtractor/MediaMuxer
+# so no fetch path outside Tor SOCKS can sneak in via a library
+# DataSource. See docs/PHASE2.md.
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -47,6 +55,7 @@ kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 geckoview-arm64 = { group = "org.mozilla.geckoview", name = "geckoview-arm64-v8a", version.ref = "geckoview" }
 tor-android = { group = "info.guardianproject", name = "tor-android", version.ref = "torAndroid" }
 iptproxy = { group = "com.netzarchitekten", name = "IPtProxy", version.ref = "iptProxy" }
+androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
 androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }

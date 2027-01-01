@@ -18,6 +18,7 @@ row says so instead of guessing.
 | IPtProxy (`com.netzarchitekten:IPtProxy`) | 5.11.0 | MIT + GPL-3.0 + BSD-3-Clause combined artifact — broken down by component below |
 | AndroidX / Jetpack Compose | Compose BOM 2026.12.00 | Apache-2.0 |
 | AndroidX Room (`room-runtime`, `room-ktx`) | 2.8.5 | Apache-2.0 |
+| AndroidX DocumentFile (`documentfile`) | 1.1.0 | Apache-2.0 |
 | Kotlin standard library | 2.4.21 | Apache-2.0 |
 | kotlinx-coroutines | 1.11.0 | Apache-2.0 |
 

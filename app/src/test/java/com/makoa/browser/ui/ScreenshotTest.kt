@@ -11,6 +11,11 @@ import androidx.compose.ui.unit.Density
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.makoa.browser.bookmarks.Bookmark
 import com.makoa.browser.crash.CrashScreen
+import com.makoa.browser.downloads.DownloadItem
+import com.makoa.browser.downloads.DownloadStatus
+import com.makoa.browser.downloads.HlsMasterPlaylist
+import com.makoa.browser.downloads.HlsRendition
+import com.makoa.browser.downloads.HlsVariant
 import com.makoa.browser.gecko.BrowserState
 import com.makoa.browser.media.DetectedMedia
 import com.makoa.browser.media.MediaKind
@@ -87,6 +92,17 @@ class ScreenshotTest {
                 url = "https://cdn.example.com/video.mp4",
                 kind = MediaKind.VIDEO_FILE,
                 mimeType = "video/mp4",
+                contentLength = 52_000_000,
+            ),
+            DetectedMedia(
+                url = "https://cdn.example.com/manifest.mpd",
+                kind = MediaKind.DASH,
+                mimeType = "application/dash+xml",
+            ),
+            DetectedMedia(
+                url = "blob:https://example.com/9f2c",
+                kind = MediaKind.VIDEO_FILE,
+                source = "mse",
             ),
         ),
     )
@@ -427,4 +443,225 @@ class ScreenshotTest {
                 onRestart = {},
             )
         }
+
+    // --- Downloads (Phase 2) ---
+
+    private val sampleDownloads = listOf(
+        DownloadItem(
+            id = 1,
+            url = "http://example.onion/master.m3u8",
+            kind = MediaKind.HLS,
+            fileName = "382985.mp4",
+            status = DownloadStatus.DOWNLOADING,
+            bytesDownloaded = 24_000_000,
+            segmentsDone = 37,
+            segmentsTotal = 120,
+            speedBytesPerSec = 850_000,
+            pageTitle = "Video page",
+        ),
+        DownloadItem(
+            id = 2,
+            url = "https://cdn.example.com/movie.mp4",
+            kind = MediaKind.VIDEO_FILE,
+            fileName = "movie.mp4",
+            status = DownloadStatus.PAUSED,
+            bytesDownloaded = 10_000_000,
+            totalBytes = 52_000_000,
+        ),
+        DownloadItem(
+            id = 3,
+            url = "https://cdn.example.com/song.mp3",
+            kind = MediaKind.AUDIO_FILE,
+            fileName = "song.mp3",
+            status = DownloadStatus.QUEUED,
+        ),
+    )
+
+    private val finishedDownloads = listOf(
+        DownloadItem(
+            id = 4,
+            url = "http://example.onion/master.m3u8",
+            kind = MediaKind.HLS,
+            fileName = "382985.mp4",
+            status = DownloadStatus.COMPLETED,
+            bytesDownloaded = 84_000_000,
+            totalBytes = 84_000_000,
+            savedUri = "content://example/382985",
+            note = "Saved as .ts — MP4 remux unavailable for this stream",
+        ),
+        DownloadItem(
+            id = 5,
+            url = "https://cdn.example.com/broken.mp4",
+            kind = MediaKind.VIDEO_FILE,
+            fileName = "a-very-long-download-file-name-that-must-ellipsize.mp4",
+            status = DownloadStatus.FAILED,
+            error = "Server returned HTTP 404",
+        ),
+        DownloadItem(
+            id = 6,
+            url = "https://cdn.example.com/canceled.mp4",
+            kind = MediaKind.VIDEO_FILE,
+            fileName = "canceled.mp4",
+            status = DownloadStatus.CANCELED,
+        ),
+    )
+
+    @Composable
+    private fun downloads(
+        items: List<DownloadItem>,
+        torState: TorState = TorState.On(9150),
+    ) {
+        DownloadsScreen(
+            downloads = items,
+            torState = torState,
+            saveFolderLabel = "Downloads",
+            onBack = {},
+            onPause = {},
+            onResume = {},
+            onRetry = {},
+            onCancel = {},
+            onDelete = {},
+            onOpen = {},
+            onClearFinished = {},
+            onChooseFolder = {},
+        )
+    }
+
+    @Test
+    fun downloadsEmptyLight() = capture("downloads_empty_light", false, 1.0f) {
+        downloads(emptyList())
+    }
+
+    @Test
+    fun downloadsActiveDark() = capture("downloads_active_dark", true, 1.0f) {
+        downloads(sampleDownloads)
+    }
+
+    @Test
+    fun downloadsFinishedLight() =
+        capture("downloads_finished_light", false, 1.0f) {
+            downloads(finishedDownloads)
+        }
+
+    @Test
+    fun downloadsFont13Dark() = capture("downloads_font13_dark", true, 1.3f) {
+        downloads(sampleDownloads)
+    }
+
+    @Test
+    fun downloadsTorOffLight() = capture("downloads_tor_off_light", false, 1.0f) {
+        downloads(
+            sampleDownloads,
+            torState = TorState.Starting(45, "Loading relay descriptors"),
+        )
+    }
+
+    // --- Variant picker (Phase 2) ---
+
+    private val sampleMaster = HlsMasterPlaylist(
+        variants = listOf(
+            HlsVariant(
+                uri = "https://cdn.example.com/1080.m3u8",
+                bandwidth = 5_000_000,
+                width = 1920,
+                height = 1080,
+                codecs = "avc1.640028,mp4a.40.2",
+                audioGroupId = "audio",
+            ),
+            HlsVariant(
+                uri = "https://cdn.example.com/720.m3u8",
+                bandwidth = 2_000_000,
+                width = 1280,
+                height = 720,
+                codecs = "avc1.4d401f,mp4a.40.2",
+                audioGroupId = "audio",
+            ),
+            HlsVariant(
+                uri = "https://cdn.example.com/360.m3u8",
+                bandwidth = 800_000,
+                width = 640,
+                height = 360,
+            ),
+        ),
+        renditions = listOf(
+            HlsRendition(
+                type = "AUDIO",
+                groupId = "audio",
+                name = "English",
+                uri = "https://cdn.example.com/audio.m3u8",
+                isDefault = true,
+            ),
+        ),
+        hasDrm = false,
+    )
+
+    @Test
+    fun variantPickerLight() = capture("variant_picker_light", false, 1.0f) {
+        VariantPickerDialog(
+            state = VariantPickerState.Ready(mediaTab.detectedMedia[0], sampleMaster),
+            onDismiss = {},
+            onSelect = { _, _ -> },
+            onRetry = {},
+        )
+    }
+
+    @Test
+    fun variantPickerDarkFont13() =
+        capture("variant_picker_dark_font13", true, 1.3f) {
+            VariantPickerDialog(
+                state = VariantPickerState.Ready(
+                    mediaTab.detectedMedia[0],
+                    sampleMaster,
+                ),
+                onDismiss = {},
+                onSelect = { _, _ -> },
+                onRetry = {},
+            )
+        }
+
+    @Test
+    fun variantPickerLoadingDark() =
+        capture("variant_picker_loading_dark", true, 1.0f) {
+            VariantPickerDialog(
+                state = VariantPickerState.Loading,
+                onDismiss = {},
+                onSelect = { _, _ -> },
+                onRetry = {},
+            )
+        }
+
+    @Test
+    fun variantPickerFailedLight() =
+        capture("variant_picker_failed_light", false, 1.0f) {
+            VariantPickerDialog(
+                state = VariantPickerState.Failed(
+                    mediaTab.detectedMedia[0],
+                    "Tor could not connect (SOCKS error 4)",
+                ),
+                onDismiss = {},
+                onSelect = { _, _ -> },
+                onRetry = {},
+            )
+        }
+
+    @Test
+    fun mediaDialogLightFont13() =
+        capture("shell_media_light_font13", false, 1.3f) {
+            shell(
+                TorState.On(9150),
+                browserState(),
+                addressText = "duckduckgo.com",
+                initialMediaVisible = true,
+            )
+        }
+
+    @Test
+    fun settingsDownloadsLight() = capture(
+        "settings_downloads_light", false, 1.0f,
+        scrollToText = "Save folder",
+    ) {
+        settings(
+            AppSettings(downloadFolderName = "Downloads"),
+        )
+    }
 }

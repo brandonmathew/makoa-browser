@@ -51,6 +51,9 @@ fun SettingsScreen(
     onRestartTor: () -> Unit,
     onNewIdentity: () -> Unit,
     onUserscriptProof: () -> Unit,
+    downloadFolderLabel: String = "App downloads folder",
+    onChooseDownloadFolder: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
 ) {
     var bridgesEnabled by remember(settings.bridgesEnabled) {
         mutableStateOf(settings.bridgesEnabled)
@@ -227,6 +230,38 @@ fun SettingsScreen(
         )
 
         Spacer(Modifier.height(MakoaSpacing.lg))
+        SectionTitle("Downloads")
+        Text(
+            text = "Save folder: $downloadFolderLabel",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(MakoaSpacing.sm))
+        Row(modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onChooseDownloadFolder,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Choose folder", maxLines = 1)
+            }
+            Spacer(Modifier.size(MakoaSpacing.sm))
+            Button(
+                onClick = onOpenDownloads,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Downloads", maxLines = 1)
+            }
+        }
+        Spacer(Modifier.height(MakoaSpacing.xs))
+        Text(
+            text = "Media downloads go through Tor only and pause " +
+                "if Tor disconnects. Partial files stay in app " +
+                "storage until verified complete.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Spacer(Modifier.height(MakoaSpacing.lg))
         SectionTitle("Diagnostics")
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -275,8 +310,8 @@ fun SettingsScreen(
         Text(
             text = "Crash logs are redacted (no URLs or onion " +
                 "addresses) and stored in the app's external files " +
-                "directory. Phase 1 core — media downloads, " +
-                "userscripts, and the scraper are later phases.",
+                "directory. Phase 2 media — userscripts and " +
+                "the scraper are later phases.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -18,8 +18,87 @@ data class DetectedMedia(
     val contentLength: Long? = null,
     /** Page the media was detected on. In-memory only, never logged. */
     val pageUrl: String? = null,
+    val pageTitle: String? = null,
+    /** "webRequest", "content", or "mse" (blob/MediaSource element). */
+    val source: String = "webRequest",
     val detectedAtMs: Long = System.currentTimeMillis(),
-)
+) {
+    /**
+     * blob: URLs only exist inside the page that created them; the
+     * downloadable entry for an MSE player is the HLS/DASH playlist
+     * its network requests reveal, listed separately.
+     */
+    val isDownloadable: Boolean
+        get() = !url.startsWith("blob:", ignoreCase = true) &&
+            kind != MediaKind.UNKNOWN
+
+    val kindLabel: String
+        get() = when (kind) {
+            MediaKind.HLS -> "HLS stream"
+            MediaKind.DASH -> "DASH stream"
+            MediaKind.VIDEO_FILE -> "Video"
+            MediaKind.AUDIO_FILE -> "Audio"
+            MediaKind.IMAGE -> "Image"
+            MediaKind.SUBTITLE -> "Subtitles"
+            MediaKind.UNKNOWN -> "Media"
+        }
+}
+
+/**
+ * Per-tab attribution + dedupe for sniffer events. Pure and
+ * unit-tested. Primary attribution is exact: content-script
+ * messages carry the GeckoSession, which the engine maps to a
+ * Makoa tab id. The background script relays webRequest detections
+ * through the tab's content script for the same reason. Only when
+ * no session is available (e.g. JS off at Safest, no content
+ * script) do we fall back to page-URL matching, then active tab.
+ */
+object MediaAttribution {
+
+    fun resolveTabId(
+        sessionTabId: Long?,
+        pageUrl: String?,
+        tabs: List<Pair<Long, String>>,
+        activeTabId: Long,
+    ): Long {
+        if (sessionTabId != null && tabs.any { it.first == sessionTabId }) {
+            return sessionTabId
+        }
+        if (pageUrl != null) {
+            tabs.firstOrNull { it.second == pageUrl }?.let { return it.first }
+        }
+        return activeTabId
+    }
+
+    /**
+     * Adds [incoming] unless the same URL is already listed; a
+     * repeat detection enriches missing metadata (size/MIME/title)
+     * instead of duplicating the entry. Segment URLs never reach
+     * here (classifier rejects .ts), so playlist polling cannot
+     * flood the list.
+     */
+    fun merge(
+        existing: List<DetectedMedia>,
+        incoming: DetectedMedia,
+    ): List<DetectedMedia> {
+        val index = existing.indexOfFirst { it.url == incoming.url }
+        if (index < 0) return existing + incoming
+        val current = existing[index]
+        val merged = current.copy(
+            mimeType = current.mimeType ?: incoming.mimeType,
+            contentLength = current.contentLength ?: incoming.contentLength,
+            pageUrl = current.pageUrl ?: incoming.pageUrl,
+            pageTitle = current.pageTitle ?: incoming.pageTitle,
+            kind = if (current.kind == MediaKind.UNKNOWN) {
+                incoming.kind
+            } else {
+                current.kind
+            },
+        )
+        if (merged == current) return existing
+        return existing.toMutableList().also { it[index] = merged }
+    }
+}
 
 /**
  * Classifies a request URL / MIME type as media. Pure and

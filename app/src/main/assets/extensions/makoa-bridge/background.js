@@ -2,21 +2,22 @@
 /*
  * Makoa Bridge background script.
  *
- * Jobs (Phase 0 proof):
+ * Jobs:
  *  1. Observe network requests (webRequest) and report likely media
  *     (.m3u8/.mpd/.mp4/... or media MIME types) to the native app.
- *  2. Forward content-script messages (media elements, proof of
- *     content-script execution) to the native app.
+ *     Detections are relayed through the originating tab's content
+ *     script so the native side receives the exact GeckoSession
+ *     (per-tab attribution); if no content script answers (JS off,
+ *     about: pages), it falls back to a direct native message and
+ *     the app attributes by page URL / active tab.
+ *  2. Enforce the security-level script policy (Safer: no script
+ *     requests from non-HTTPS clearnet pages; Safest: none).
+ *     Inline scripts cannot be blocked here — per-session
+ *     allowJavascript covers direct loads; see docs/HARDENING.md.
  *  3. Accept native commands over a connectNative port, including
- *     a dynamic script-injection proof (tabs.executeScript) — the
+ *     dynamic script injection (tabs.executeScript) — the
  *     mechanism the userscript engine will build on.
- *
- * Phase 1: also enforces the security-level script policy
- * (Safer: no script requests from non-HTTPS clearnet pages;
- * Safest: no script requests at all). Inline scripts cannot be
- * blocked here — per-session allowJavascript covers direct loads;
- * see docs/HARDENING.md. Nothing is sent anywhere except the
- * native app.
+ * Nothing is sent anywhere except the native app.
  */
 
 const NATIVE_APP = "makoa";
@@ -59,7 +60,8 @@ function isLikelyMedia(url, mimeType) {
       mime === "application/dash+xml" ||
       mime.startsWith("video/") ||
       mime.startsWith("audio/") ||
-      mime.startsWith("image/")
+      mime.startsWith("image/") ||
+      mime === "text/vtt"
     ) {
       return true;
     }
@@ -77,7 +79,7 @@ function reportMedia(details, mimeType, contentLength) {
   if (seen.has(details.url)) return;
   seen.add(details.url);
 
-  browser.runtime.sendNativeMessage(NATIVE_APP, {
+  const payload = {
     type: "media-detected",
     source: "webRequest",
     url: details.url,
@@ -85,7 +87,17 @@ function reportMedia(details, mimeType, contentLength) {
     contentLength: contentLength || null,
     pageUrl: details.documentUrl || details.originUrl || null,
     tabId: tabId,
-  }).catch(() => { /* native side may not be listening yet */ });
+  };
+  // Relay through the tab's content script for exact session
+  // attribution; fall back to a direct native message.
+  if (tabId >= 0) {
+    browser.tabs.sendMessage(tabId, { type: "relay-media", payload })
+      .catch(() => {
+        browser.runtime.sendNativeMessage(NATIVE_APP, payload).catch(() => {});
+      });
+  } else {
+    browser.runtime.sendNativeMessage(NATIVE_APP, payload).catch(() => {});
+  }
 }
 
 browser.webRequest.onHeadersReceived.addListener(
@@ -104,8 +116,15 @@ if (browser.webNavigation && browser.webNavigation.onCommitted) {
     if (details.frameId === 0) seenByTab.delete(details.tabId);
   });
 }
+if (browser.tabs && browser.tabs.onRemoved) {
+  browser.tabs.onRemoved.addListener((tabId) => {
+    seenByTab.delete(tabId);
+  });
+}
 
-// Content-script messages: media elements + execution proof.
+// Content-script messages: policy requests only. Media/content
+// reports go from the content script straight to native so the
+// sender carries the GeckoSession.
 browser.runtime.onMessage.addListener((message, sender) => {
   if (!message || typeof message.type !== "string") return;
   if (message.type === "policy-request") {
@@ -114,12 +133,15 @@ browser.runtime.onMessage.addListener((message, sender) => {
       level: securityLevel,
     });
   }
+  // Legacy/other content messages (userscript proof) forward with
+  // whatever tab context we have.
   browser.runtime.sendNativeMessage(NATIVE_APP, {
     type: message.type,
     source: "content",
     url: message.url || null,
     kindHint: message.kindHint || null,
     pageUrl: sender && sender.tab ? sender.tab.url : null,
+    pageTitle: sender && sender.tab ? sender.tab.title : null,
     tabId: sender && sender.tab ? sender.tab.id : -1,
   }).catch(() => {});
 });
@@ -135,7 +157,6 @@ try {
     } else if (message.type === "security-policy") {
       securityLevel = String(message.level || "standard");
       nativePort.postMessage({ type: "security-policy-ok", level: securityLevel });
-      // Push tap-to-play policy to already-open tabs.
       browser.tabs.query({}).then((tabs) => {
         for (const tab of tabs) {
           browser.tabs.sendMessage(tab.id, {
@@ -145,8 +166,6 @@ try {
         }
       }).catch(() => {});
     } else if (message.type === "inject-proof") {
-      // Dynamic injection proof: run a snippet in the active tab
-      // that reports back through the content-script channel.
       try {
         const tabs = await browser.tabs.query({ active: true, currentWindow: true });
         if (tabs.length > 0) {
@@ -166,8 +185,7 @@ try {
     }
   });
 } catch (e) {
-  // Native messaging unavailable: media reporting via
-  // sendNativeMessage above will simply fail soft.
+  // Native messaging unavailable: reporting fails soft.
 }
 
 // --- Security-level script policy (native app is source of truth) ---
@@ -184,7 +202,6 @@ function scriptAllowedForPage(pageUrl) {
   if (securityLevel === "standard") return true;
   if (!pageUrl || pageUrl.startsWith("about:")) return true;
   if (securityLevel === "safest") return false;
-  // safer: HTTPS and .onion pages may run scripts.
   return pageUrl.startsWith("https://") || isOnionUrl(pageUrl);
 }
 

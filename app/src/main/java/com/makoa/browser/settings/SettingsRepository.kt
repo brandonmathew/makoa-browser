@@ -17,6 +17,9 @@ data class AppSettings(
     val bridgesEnabled: Boolean = false,
     val bridgeTransport: BridgeTransport = BridgeTransport.AUTO,
     val bridgeLinesText: String = "",
+    /** SAF tree URI for completed downloads; null = app folder. */
+    val downloadFolderUri: String? = null,
+    val downloadFolderName: String? = null,
 )
 
 class SettingsRepository(context: Context) {
@@ -32,6 +35,8 @@ class SettingsRepository(context: Context) {
         bridgesEnabled = prefs.getBoolean(KEY_BRIDGES_ENABLED, false),
         bridgeTransport = BridgeTransport.fromId(prefs.getString(KEY_TRANSPORT, null)),
         bridgeLinesText = prefs.getString(KEY_BRIDGE_LINES, "").orEmpty(),
+        downloadFolderUri = prefs.getString(KEY_DOWNLOAD_FOLDER_URI, null),
+        downloadFolderName = prefs.getString(KEY_DOWNLOAD_FOLDER_NAME, null),
     )
 
     fun setSecurityLevel(level: SecurityLevel) {
@@ -54,11 +59,23 @@ class SettingsRepository(context: Context) {
         }
     }
 
+    fun setDownloadFolder(uri: String?, name: String?) {
+        prefs.edit()
+            .putString(KEY_DOWNLOAD_FOLDER_URI, uri)
+            .putString(KEY_DOWNLOAD_FOLDER_NAME, name)
+            .apply()
+        _settings.update {
+            it.copy(downloadFolderUri = uri, downloadFolderName = name)
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "makoa-settings"
         private const val KEY_LEVEL = "security_level"
         private const val KEY_BRIDGES_ENABLED = "bridges_enabled"
         private const val KEY_TRANSPORT = "bridge_transport"
         private const val KEY_BRIDGE_LINES = "bridge_lines"
+        private const val KEY_DOWNLOAD_FOLDER_URI = "download_folder_uri"
+        private const val KEY_DOWNLOAD_FOLDER_NAME = "download_folder_name"
     }
 }
