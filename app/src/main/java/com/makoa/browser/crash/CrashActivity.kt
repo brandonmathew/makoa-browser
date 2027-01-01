@@ -130,10 +130,10 @@ fun CrashScreen(
                 OutlinedButton(onClick = onShare, modifier = Modifier.weight(1f)) {
                     Text("Share", maxLines = 1, softWrap = false)
                 }
-                Spacer(Modifier.padding(horizontal = MakoaSpacing.xs))
-                Button(onClick = onRestart, modifier = Modifier.weight(1f)) {
-                    Text("Restart", maxLines = 1, softWrap = false)
-                }
+            }
+            Spacer(Modifier.height(MakoaSpacing.sm))
+            Button(onClick = onRestart, modifier = Modifier.fillMaxWidth()) {
+                Text("Restart", maxLines = 1, softWrap = false)
             }
         }
     }
