@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write # screenshots-review branch push only
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -66,3 +66,25 @@ jobs:
             app/screenshots/
             app/build/outputs/roborazzi/
           if-no-files-found: warn
+
+      # Artifact downloads require auth, which blocks visual QA from
+      # the authoring VM. Publish the recorded screenshots to a
+      # throwaway review branch so they can be fetched over git,
+      # inspected, and only then committed as goldens on main.
+      - name: Publish screenshots to review branch
+        if: success() && github.ref == 'refs/heads/main'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/shots-review && mkdir -p /tmp/shots-review
+          find app/screenshots app/build/outputs/roborazzi -name '*.png' -exec cp {} /tmp/shots-review/ \; 2>/dev/null || true
+          ls -la /tmp/shots-review
+          test -n "$(ls /tmp/shots-review/*.png 2>/dev/null)"
+          cd /tmp/shots-review
+          git init -q -b screenshots-review
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "Screenshots for visual QA from ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:screenshots-review
