@@ -395,7 +395,7 @@ class ScreenshotTest {
     @Test
     fun settingsDiagnosticsLight() = capture(
         "settings_diagnostics_light", false, 1.0f,
-        scrollToText = "Diagnostics",
+        scrollToText = "Run script injection proof",
     ) {
         settings()
     }
