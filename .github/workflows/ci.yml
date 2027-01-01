@@ -41,7 +41,7 @@ jobs:
       # visual review. Once goldens are reviewed and committed under
       # app/screenshots/, the verify step below enforces them.
       - name: Unit tests + record screenshots
-        run: python3 .github/scripts/run-gradle.py recordRoborazziDebug --stacktrace
+        run: python3 .github/scripts/run-gradle.py recordRoborazziDebug --no-build-cache --stacktrace
 
       - name: Verify screenshots against committed goldens
         if: hashFiles('app/screenshots/*.png') != ''
