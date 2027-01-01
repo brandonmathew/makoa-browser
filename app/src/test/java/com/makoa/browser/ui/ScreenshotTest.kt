@@ -1476,4 +1476,108 @@ class ScreenshotTest {
                 onAddCurrent = {},
             )
         }
+
+    // --- Phase 5 audit additions (batch 2) ---
+
+    @Test
+    fun shellTorOffLight() = capture("shell_tor_off_light", false, 1.0f) {
+        shell(TorState.Off, BrowserState(proxyPrefsVerified = true))
+    }
+
+    @Test
+    fun shellTorStoppingDark() =
+        capture("shell_tor_stopping_dark", true, 1.0f) {
+            shell(TorState.Stopping, BrowserState(proxyPrefsVerified = true))
+        }
+
+    @Test
+    fun shellSafestLight() = capture("shell_safest_light", false, 1.0f) {
+        shell(
+            TorState.On(9150),
+            browserState(level = SecurityLevel.SAFEST),
+            addressText = "example.com/video/382985",
+        )
+    }
+
+    @Test
+    fun shellBothOverridesDarkFont13() =
+        capture("shell_both_overrides_dark_font13", true, 1.3f) {
+            shell(
+                TorState.On(9150),
+                browserState(level = SecurityLevel.SAFEST).copy(
+                    scraperStandardOverride = true,
+                    userscriptStandardOverride = true,
+                ),
+                addressText = "example.onion/video/382985",
+            )
+        }
+
+    @Test
+    fun messageDialogLight() = capture("message_dialog_light", false, 1.0f) {
+        shell(TorState.On(9150), browserState(), addressText = "duckduckgo.com")
+        MessageDialog(
+            title = "Auto-detect",
+            message = "No item links were found on this page. " +
+                "Open a listing page and try again, or create " +
+                "a config manually.",
+            onDismiss = {},
+        )
+    }
+
+    @Test
+    fun scriptDetailConsoleDark() = capture(
+        "script_detail_console_dark", true, 1.0f,
+        scrollToText = "Console",
+    ) {
+        scriptDetail()
+    }
+
+    @Test
+    fun scriptInstallReviewBottomLight() = capture(
+        "script_install_review_bottom_light", false, 1.0f,
+        scrollToText = "Source preview",
+    ) {
+        ScriptInstallReviewScreen(
+            review = sampleReview(),
+            onBack = {},
+            onConfirm = {},
+        )
+    }
+
+    @Test
+    fun variantPickerDrmLight() =
+        capture("variant_picker_drm_light", false, 1.0f) {
+            shell(
+                TorState.On(9150),
+                browserState(),
+                addressText = "example.com/video/382985",
+            )
+            VariantPickerDialog(
+                state = VariantPickerState.Ready(
+                    media = mediaTab.detectedMedia.first(),
+                    master = sampleMaster.copy(hasDrm = true),
+                ),
+                onDismiss = {},
+                onSelect = { _, _ -> },
+                onRetry = {},
+            )
+        }
+
+    @Test
+    fun downloadsFinalizingLight() =
+        capture("downloads_finalizing_light", false, 1.0f) {
+            downloads(
+                listOf(
+                    DownloadItem(
+                        id = 9,
+                        url = "https://cdn.example.com/master.m3u8",
+                        kind = MediaKind.HLS,
+                        fileName = "382985.mp4",
+                        status = DownloadStatus.FINALIZING,
+                        downloadedBytes = 52_000_000,
+                        totalBytes = 52_000_000,
+                    ),
+                ),
+            )
+        }
 }

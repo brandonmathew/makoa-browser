@@ -29,6 +29,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.style.TextAlign
@@ -67,6 +71,10 @@ fun MakoaScreen(
                     text = title,
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style
+                        .TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
                 )
             }
             Column(
@@ -88,6 +96,7 @@ fun SectionTitle(text: String) {
         text = text,
         style = MaterialTheme.typography.titleMedium,
         color = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.semantics { heading() },
     )
     Spacer(Modifier.height(MakoaSpacing.sm))
 }
@@ -115,6 +124,13 @@ fun TorStatusPill(torState: TorState) {
     Surface(
         shape = RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.semantics {
+            liveRegion = if (torState is TorState.Error) {
+                LiveRegionMode.Assertive
+            } else {
+                LiveRegionMode.Polite
+            }
+        },
     ) {
         Row(
             modifier = Modifier.padding(
@@ -263,4 +279,19 @@ fun EmptyState(title: String, body: String) {
             )
         }
     }
+}
+
+/** Simple OK dialog (script/scraper/auto-detect messages). */
+@Composable
+fun MessageDialog(title: String, message: String, onDismiss: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(message) },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                Text("OK")
+            }
+        },
+    )
 }

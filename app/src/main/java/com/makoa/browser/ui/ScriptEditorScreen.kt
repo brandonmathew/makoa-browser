@@ -39,6 +39,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.AnnotatedString
@@ -393,7 +396,10 @@ private fun CodeEditor(
             Column(
                 modifier = Modifier
                     .width(44.dp)
-                    .padding(end = MakoaSpacing.sm),
+                    .padding(end = MakoaSpacing.sm)
+                    // Line numbers are visual only; TalkBack must
+                    // not traverse "1, 2, 3..." (Phase 5 audit).
+                    .clearAndSetSemantics {},
                 horizontalAlignment = Alignment.End,
             ) {
                 lines.forEachIndexed { index, _ ->
@@ -418,7 +424,10 @@ private fun CodeEditor(
                     onValueChange = onFieldChange,
                     modifier = Modifier
                         .width(codeWidth)
-                        .padding(end = MakoaSpacing.md),
+                        .padding(end = MakoaSpacing.md)
+                        .semantics {
+                            contentDescription = "Script source code"
+                        },
                     textStyle = codeStyle,
                     visualTransformation = transformation,
                     cursorBrush = SolidColor(
@@ -457,11 +466,11 @@ object JsHighlighter {
         if (source.length > MAX_HIGHLIGHT_CHARS) {
             return AnnotatedString(source)
         }
-        val comment = if (dark) Color(0xFF8A9199) else Color(0xFF6A737D)
+        val comment = if (dark) Color(0xFF8A9199) else Color(0xFF5F6B73)
         val string = if (dark) Color(0xFFA5D6A7) else Color(0xFF1B7A43)
         val keyword = if (dark) Color(0xFFCE93D8) else Color(0xFF7B1FA2)
         val gm = if (dark) Color(0xFF82B1FF) else Color(0xFF1565C0)
-        val number = if (dark) Color(0xFFFFCC80) else Color(0xFFB26A00)
+        val number = if (dark) Color(0xFFFFCC80) else Color(0xFF8F5600)
         val meta = if (dark) Color(0xFF80CBC4) else Color(0xFF00695C)
         return buildAnnotatedString {
             append(source)

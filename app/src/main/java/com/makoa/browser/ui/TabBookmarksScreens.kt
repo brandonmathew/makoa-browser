@@ -24,6 +24,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.makoa.browser.bookmarks.Bookmark
@@ -44,7 +46,10 @@ fun TabTrayScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onSelectTab(tab.id) },
+                    .selectable(
+                        selected = active,
+                        role = Role.Tab,
+                    ) { onSelectTab(tab.id) },
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = if (active) {
@@ -93,7 +98,7 @@ fun TabTrayScreen(
                     IconButton(onClick = { onCloseTab(tab.id) }) {
                         Icon(
                             Icons.Filled.Close,
-                            contentDescription = "Close tab",
+                            contentDescription = "Close tab ${tab.displayTitle}",
                         )
                     }
                 }
@@ -159,7 +164,7 @@ fun BookmarksScreen(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onOpen(bookmark) },
+                        .clickable(role = Role.Button) { onOpen(bookmark) },
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
                 ) {
@@ -191,7 +196,7 @@ fun BookmarksScreen(
                         IconButton(onClick = { onDelete(bookmark) }) {
                             Icon(
                                 Icons.Filled.Delete,
-                                contentDescription = "Delete bookmark",
+                                contentDescription = "Delete bookmark ${bookmark.title}",
                             )
                         }
                     }

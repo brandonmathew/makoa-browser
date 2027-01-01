@@ -37,9 +37,28 @@ are acceptance-checklist items instead.
 - Icon buttons carry content descriptions (back, menu, media
   badge with count, bookmark toggle, find controls, delete
   actions); decorative icons beside text labels are null.
+- Semantics pass (audit-driven): tab-count button role+label,
+  security cards selectable/radio with single focus stop, tab
+  cards selectable/tab role, bookmark rows button role,
+  switch labels (bridges/scraper/scripts), address + find
+  field labels, editor gutter cleared + field labeled, screen
+  and section headings, Tor pill + find-result live regions,
+  duplicate close/delete labels disambiguated by title.
+- Full color scheme specified (no Material baseline lavender
+  in dialogs/containers); outline contrast fixed light
+  1.6→4.3:1 and dark 2.1→3.8:1; editor light comment/number
+  darkened past 4.5:1; media badge primary-colored (not error
+  red) and no longer clipped at large font; HTTP clearnet
+  shows a warning icon, never a padlock.
 - Touch targets: IconButtons are 48dp; chips/buttons follow
-  Material defaults. Large-font (1.3) captures cover the
-  text-heavy screens.
+  Material defaults; no sub-48dp targets found. Large-font
+  (1.3) captures cover the text-heavy screens.
+- Extra captures from the audit: Tor Off/Stopping, Safest
+  pill, both-overrides pill at font 1.3, message dialog
+  (extracted composable), script-detail console section,
+  install-review bottom, DRM variant picker, finalizing
+  download. Still device-only: real Gecko content/prompts,
+  system insets/keyboard/SAF/share surfaces, TalkBack pass.
 
 ## Diagnostics completed
 

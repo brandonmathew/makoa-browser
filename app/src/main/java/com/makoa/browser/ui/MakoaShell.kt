@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -51,6 +52,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -197,19 +205,40 @@ fun MakoaShell(
                     OutlinedTextField(
                         value = addressText,
                         onValueChange = onAddressChange,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics {
+                                contentDescription =
+                                    "Address or search"
+                            },
                         singleLine = true,
                         shape = RoundedCornerShape(28.dp),
                         placeholder = {
                             Text("Search or enter address", maxLines = 1)
                         },
                         leadingIcon = {
+                            // HTTP clearnet must not show a
+                            // padlock (Phase 5 audit).
+                            val secure = SearchEngine.isOnion(tab.url) ||
+                                tab.url.startsWith("https://")
                             Icon(
-                                imageVector = Icons.Filled.Lock,
+                                imageVector = if (secure) {
+                                    Icons.Filled.Lock
+                                } else {
+                                    Icons.Filled.Warning
+                                },
                                 contentDescription = when {
-                                    SearchEngine.isOnion(tab.url) -> "Onion service"
-                                    tab.url.startsWith("https://") -> "Secure connection"
-                                    else -> "Connection"
+                                    SearchEngine.isOnion(tab.url) ->
+                                        "Onion service"
+                                    tab.url.startsWith("https://") ->
+                                        "Secure connection"
+                                    else -> "Not secure"
+                                },
+                                tint = if (secure) {
+                                    MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.error
                                 },
                             )
                         },
@@ -594,7 +623,9 @@ private fun FindBar(
         OutlinedTextField(
             value = findText,
             onValueChange = onFindTextChange,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .semantics { contentDescription = "Find in page" },
             singleLine = true,
             shape = RoundedCornerShape(28.dp),
             placeholder = { Text("Find in page", maxLines = 1) },
@@ -611,6 +642,9 @@ private fun FindBar(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Polite
+                },
             )
         }
         IconButton(onClick = onPrevious) {
@@ -636,7 +670,11 @@ private fun TabCountButton(count: Int, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(48.dp)
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = "Open tabs, $count open"
+            },
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -663,9 +701,16 @@ private fun TabCountButton(count: Int, onClick: () -> Unit) {
 private fun MediaBadge(count: Int, onClick: () -> Unit) {
     IconButton(onClick = onClick) {
         BadgedBox(
+            modifier = Modifier.padding(top = 6.dp, end = 6.dp),
             badge = {
                 if (count > 0) {
-                    Badge { Text(count.toString()) }
+                    Badge(
+                        containerColor = MaterialTheme
+                            .colorScheme.primary,
+                        contentColor = MaterialTheme
+                            .colorScheme.onPrimary,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    ) { Text(count.toString()) }
                 }
             },
         ) {

@@ -1,6 +1,5 @@
 package com.makoa.browser.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -28,6 +27,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -110,7 +113,10 @@ fun SettingsScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onSecurityLevel(level) },
+                    .selectable(
+                        selected = selected,
+                        role = Role.RadioButton,
+                    ) { onSecurityLevel(level) },
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = if (selected) {
@@ -129,7 +135,7 @@ fun SettingsScreen(
                 ) {
                     RadioButton(
                         selected = selected,
-                        onClick = { onSecurityLevel(level) },
+                        onClick = null,
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -175,6 +181,9 @@ fun SettingsScreen(
             Switch(
                 checked = bridgesEnabled,
                 onCheckedChange = { bridgesEnabled = it },
+                modifier = Modifier.semantics {
+                    contentDescription = "Use bridges"
+                },
             )
         }
         Spacer(Modifier.height(MakoaSpacing.sm))

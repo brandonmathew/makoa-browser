@@ -38,6 +38,7 @@ import com.makoa.browser.ui.DownloadsScreen
 import com.makoa.browser.ui.VariantPickerDialog
 import com.makoa.browser.ui.VariantPickerState
 import com.makoa.browser.ui.MakoaShell
+import com.makoa.browser.ui.MessageDialog
 import com.makoa.browser.ui.AutoDetectReviewScreen
 import com.makoa.browser.ui.CrawlProgressScreen
 import com.makoa.browser.ui.DryRunLoadingScreen
@@ -957,24 +958,11 @@ class MainActivity : ComponentActivity() {
                 }
 
                 scriptMessage?.let { message ->
-                    androidx.compose.material3.AlertDialog(
-                        onDismissRequest = {
+                    MessageDialog(
+                        title = "Userscripts",
+                        message = message,
+                        onDismiss = {
                             app.userscriptEngine.clearMessage()
-                        },
-                        title = {
-                            androidx.compose.material3.Text("Userscripts")
-                        },
-                        text = {
-                            androidx.compose.material3.Text(message)
-                        },
-                        confirmButton = {
-                            androidx.compose.material3.TextButton(
-                                onClick = {
-                                    app.userscriptEngine.clearMessage()
-                                },
-                            ) {
-                                androidx.compose.material3.Text("OK")
-                            }
                         },
                     )
                 }
@@ -990,15 +978,10 @@ class MainActivity : ComponentActivity() {
                 }
 
                 scraperMessage?.let { message ->
-                    androidx.compose.material3.AlertDialog(
-                        onDismissRequest = { scraperMessage = null },
-                        title = { androidx.compose.material3.Text("Scraper") },
-                        text = { androidx.compose.material3.Text(message) },
-                        confirmButton = {
-                            androidx.compose.material3.TextButton(
-                                onClick = { scraperMessage = null },
-                            ) { androidx.compose.material3.Text("OK") }
-                        },
+                    MessageDialog(
+                        title = "Scraper",
+                        message = message,
+                        onDismiss = { scraperMessage = null },
                     )
                 }
                 if (autoDetectState is AutoDetectUiState.Failed &&
@@ -1006,20 +989,11 @@ class MainActivity : ComponentActivity() {
                 ) {
                     val message =
                         (autoDetectState as AutoDetectUiState.Failed).message
-                    androidx.compose.material3.AlertDialog(
-                        onDismissRequest = {
+                    MessageDialog(
+                        title = "Auto-detect",
+                        message = message,
+                        onDismiss = {
                             app.scraperController.clearAutoDetect()
-                        },
-                        title = {
-                            androidx.compose.material3.Text("Auto-detect")
-                        },
-                        text = { androidx.compose.material3.Text(message) },
-                        confirmButton = {
-                            androidx.compose.material3.TextButton(
-                                onClick = {
-                                    app.scraperController.clearAutoDetect()
-                                },
-                            ) { androidx.compose.material3.Text("OK") }
                         },
                     )
                 }

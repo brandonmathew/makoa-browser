@@ -42,6 +42,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -273,6 +275,10 @@ private fun ScriptCard(
                 Switch(
                     checked = script.enabled,
                     onCheckedChange = onToggle,
+                    modifier = Modifier.semantics {
+                        contentDescription =
+                            "Enable ${script.metadata.name}"
+                    },
                 )
             }
             if (script.metadata.description.isNotBlank()) {
@@ -370,7 +376,13 @@ fun ScriptDetailScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Switch(checked = script.enabled, onCheckedChange = onToggle)
+            Switch(
+                checked = script.enabled,
+                onCheckedChange = onToggle,
+                modifier = Modifier.semantics {
+                    contentDescription = "Enable ${meta.name}"
+                },
+            )
         }
         Spacer(Modifier.height(MakoaSpacing.sm))
         Row(
