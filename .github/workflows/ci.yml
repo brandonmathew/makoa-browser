@@ -76,7 +76,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          trap 'echo "::error::publish-screenshots failed at line $LINENO"' ERR
+          set -e
           rm -rf /tmp/shots-review && mkdir -p /tmp/shots-review
           find app/screenshots app/build/outputs/roborazzi -name '*.png' -exec cp {} /tmp/shots-review/ \; 2>/dev/null || true
           ls -la /tmp/shots-review
@@ -87,4 +89,4 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -qm "Screenshots for visual QA from ${GITHUB_SHA}"
-          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:screenshots-review
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:screenshots-review 2>&1 | tee /tmp/push.log || { sed 's/^/::error::push: /' /tmp/push.log; exit 1; }
