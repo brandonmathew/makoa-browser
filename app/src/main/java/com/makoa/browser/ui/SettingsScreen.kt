@@ -367,13 +367,13 @@ fun SettingsScreen(
                     ) {
                         Text("Share log", maxLines = 1)
                     }
-                    Spacer(Modifier.size(MakoaSpacing.sm))
-                    OutlinedButton(
-                        onClick = { clearLogsVisible = true },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Clear logs", maxLines = 1)
-                    }
+                }
+                Spacer(Modifier.height(MakoaSpacing.sm))
+                OutlinedButton(
+                    onClick = { clearLogsVisible = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Clear logs", maxLines = 1)
                 }
                 Spacer(Modifier.height(MakoaSpacing.sm))
                 OutlinedButton(

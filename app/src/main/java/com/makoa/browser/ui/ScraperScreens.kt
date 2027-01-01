@@ -1013,17 +1013,18 @@ fun CrawlProgressScreen(
         )
         Spacer(Modifier.height(MakoaSpacing.xs))
         Text(
-            text = phaseLabel(progress.phase) +
-                if (progress.message.isNotBlank() &&
-                    !progress.message.equals(
-                        phaseLabel(progress.phase),
-                        ignoreCase = true,
-                    )
-                ) {
+            // Message may already start with the phase label
+            // ("Stopped — resume state saved"); never duplicate.
+            text = when {
+                progress.message.isBlank() ->
+                    phaseLabel(progress.phase)
+                progress.message.startsWith(
+                    phaseLabel(progress.phase),
+                    ignoreCase = true,
+                ) -> progress.message
+                else -> phaseLabel(progress.phase) +
                     " — ${progress.message}"
-                } else {
-                    ""
-                },
+            },
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
