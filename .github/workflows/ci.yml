@@ -31,7 +31,7 @@ jobs:
         with:
           # compileSdk 37 is forced by GeckoView 162 / tor-android
           # AAR metadata; AGP 9.5 needs build-tools 36.0.0.
-          packages: "platforms;android-37 build-tools;36.0.0"
+          packages: "platforms;android-37.0 build-tools;36.0.0"
 
       - name: Lint
         run: ./gradlew lintDebug --stacktrace
