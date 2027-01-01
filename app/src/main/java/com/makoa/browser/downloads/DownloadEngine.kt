@@ -398,18 +398,19 @@ class DownloadEngine(
     private suspend fun runHls(record: DownloadRecord) {
         val client = httpClient()
         // Resolve variant + optional separate audio rendition.
-        var variantUri = record.variantUri
-        var audioUri: String? = null
-        if (variantUri == null) {
-            val master = fetchHlsMaster(record.url)
-            if (master.hasDrm) {
-                throw IOException("This stream is DRM-protected and cannot be downloaded")
-            }
-            val variant = master.bestVariant()
-                ?: throw IOException("No playable variant in HLS playlist")
-            variantUri = variant.uri
-            audioUri = master.audioRenditionFor(variant)?.uri
+        // Always resolve through the master playlist so a
+        // user-picked variant still gets its separate audio
+        // rendition; a direct media-playlist URL yields one
+        // implicit variant with no renditions.
+        val master = fetchHlsMaster(record.url)
+        if (master.hasDrm) {
+            throw IOException("This stream is DRM-protected and cannot be downloaded")
         }
+        val variant = master.variants.firstOrNull { it.uri == record.variantUri }
+            ?: master.bestVariant()
+            ?: throw IOException("No playable variant in HLS playlist")
+        val variantUri = variant.uri
+        val audioUri = master.audioRenditionFor(variant)?.uri
         val videoPlaylist = fetchMediaPlaylist(client, variantUri)
         val audioPlaylist = audioUri?.let { fetchMediaPlaylist(client, it) }
         if (videoPlaylist.isLive || audioPlaylist?.isLive == true) {

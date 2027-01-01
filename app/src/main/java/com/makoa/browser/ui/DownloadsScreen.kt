@@ -215,14 +215,17 @@ private fun DownloadRow(
                 } else if (item.status == DownloadStatus.DOWNLOADING) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
-                Spacer(Modifier.height(MakoaSpacing.xs))
-                Text(
-                    text = downloadProgressLabel(item),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val progressLabel = downloadProgressLabel(item)
+                if (progressLabel.isNotBlank()) {
+                    Spacer(Modifier.height(MakoaSpacing.xs))
+                    Text(
+                        text = progressLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             if (item.error != null &&
@@ -335,8 +338,7 @@ private fun downloadProgressLabel(item: DownloadItem): String {
     val parts = mutableListOf<String>()
     if (item.segmentsTotal > 0) {
         parts += "Segment ${item.segmentsDone} of ${item.segmentsTotal}"
-    }
-    if (item.totalBytes > 0) {
+    } else if (item.totalBytes > 0) {
         parts += "${DownloadFormat.bytes(item.bytesDownloaded)} of " +
             DownloadFormat.bytes(item.totalBytes)
     } else if (item.bytesDownloaded > 0) {
@@ -349,9 +351,7 @@ private fun downloadProgressLabel(item: DownloadItem): String {
     if (speed.isNotEmpty()) parts += speed
     val eta = DownloadFormat.eta(item.etaSeconds)
     if (eta.isNotEmpty()) parts += eta
-    return parts.joinToString(" · ").ifEmpty {
-        DownloadFormat.statusLabel(item)
-    }
+    return parts.joinToString(" · ")
 }
 
 // --- Detected media list -------------------------------------------
@@ -634,7 +634,6 @@ private fun variantDetail(
 ): String {
     val parts = mutableListOf<String>()
     if (isBest) parts += "Highest quality"
-    variant.codecs?.let { parts += it }
     if (audioName != null) parts += "separate audio: $audioName"
     return parts.joinToString(" · ")
 }

@@ -482,7 +482,7 @@ class ScreenshotTest {
             id = 4,
             url = "http://example.onion/master.m3u8",
             kind = MediaKind.HLS,
-            fileName = "382985.mp4",
+            fileName = "382985.ts",
             status = DownloadStatus.COMPLETED,
             bytesDownloaded = 84_000_000,
             totalBytes = 84_000_000,
@@ -551,7 +551,17 @@ class ScreenshotTest {
     @Test
     fun downloadsTorOffLight() = capture("downloads_tor_off_light", false, 1.0f) {
         downloads(
-            sampleDownloads,
+            sampleDownloads.map {
+                if (it.status == DownloadStatus.DOWNLOADING) {
+                    it.copy(
+                        status = DownloadStatus.PAUSED,
+                        speedBytesPerSec = 0,
+                        error = "Tor disconnected — download paused",
+                    )
+                } else {
+                    it
+                }
+            },
             torState = TorState.Starting(45, "Loading relay descriptors"),
         )
     }
@@ -658,7 +668,7 @@ class ScreenshotTest {
     @Test
     fun settingsDownloadsLight() = capture(
         "settings_downloads_light", false, 1.0f,
-        scrollToText = "Save folder",
+        scrollToText = "Media downloads go through",
     ) {
         settings(
             AppSettings(downloadFolderName = "Downloads"),

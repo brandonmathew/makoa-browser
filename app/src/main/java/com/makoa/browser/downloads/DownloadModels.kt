@@ -119,7 +119,8 @@ object DownloadFormat {
     fun bytes(count: Long): String = when {
         count < 0 -> "unknown size"
         count < 1_000 -> "$count B"
-        count < 1_000_000 -> String.format(Locale.US, "%.1f KB", count / 1_000.0)
+        count < 100_000 -> String.format(Locale.US, "%.1f KB", count / 1_000.0)
+        count < 1_000_000 -> String.format(Locale.US, "%.0f KB", count / 1_000.0)
         count < 1_000_000_000 ->
             String.format(Locale.US, "%.1f MB", count / 1_000_000.0)
         else -> String.format(Locale.US, "%.2f GB", count / 1_000_000_000.0)
