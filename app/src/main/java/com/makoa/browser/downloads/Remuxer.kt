@@ -184,9 +184,9 @@ object Remuxer {
         copyInt(MediaFormat.KEY_BIT_RATE)
         copyInt(MediaFormat.KEY_MAX_INPUT_SIZE)
         copyInt(MediaFormat.KEY_FRAME_RATE)
-        copyBuffer(MediaFormat.KEY_CSD_0)
-        copyBuffer(MediaFormat.KEY_CSD_1)
-        copyBuffer(MediaFormat.KEY_CSD_2)
+        copyBuffer("csd-0")
+        copyBuffer("csd-1")
+        copyBuffer("csd-2")
         copyLong(MediaFormat.KEY_DURATION)
         if (format.containsKey(MediaFormat.KEY_LANGUAGE)) {
             runCatching {
