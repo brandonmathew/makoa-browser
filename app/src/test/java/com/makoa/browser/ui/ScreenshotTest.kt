@@ -4,7 +4,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.makoa.browser.bookmarks.Bookmark
@@ -45,6 +47,7 @@ class ScreenshotTest {
         name: String,
         dark: Boolean,
         fontScale: Float,
+        scrollToText: String? = null,
         content: @Composable () -> Unit,
     ) {
         composeRule.setContent {
@@ -53,6 +56,10 @@ class ScreenshotTest {
             ) {
                 MakoaTheme(darkTheme = dark) { content() }
             }
+        }
+        if (scrollToText != null) {
+            composeRule.onNodeWithText(scrollToText, substring = true)
+                .performScrollTo()
         }
         composeRule.onRoot().captureRoboImage("screenshots/$name.png")
     }
@@ -350,7 +357,9 @@ class ScreenshotTest {
     }
 
     @Test
-    fun settingsDark() = capture("settings_dark", true, 1.0f) {
+    fun settingsDark() = capture(
+        "settings_dark", true, 1.0f, scrollToText = "Bridge lines",
+    ) {
         settings(
             AppSettings(
                 securityLevel = SecurityLevel.SAFER,
@@ -370,7 +379,10 @@ class ScreenshotTest {
 
     @Test
     fun settingsBridgeErrorDark() =
-        capture("settings_bridge_error_dark", true, 1.0f) {
+        capture(
+            "settings_bridge_error_dark", true, 1.0f,
+            scrollToText = "Line 1",
+        ) {
             settings(
                 AppSettings(
                     bridgesEnabled = true,
@@ -379,6 +391,14 @@ class ScreenshotTest {
                 ),
             )
         }
+
+    @Test
+    fun settingsDiagnosticsLight() = capture(
+        "settings_diagnostics_light", false, 1.0f,
+        scrollToText = "Diagnostics",
+    ) {
+        settings()
+    }
 
     // --- Crash screen (Phase 0 goldens kept) ---
 
