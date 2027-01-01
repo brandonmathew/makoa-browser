@@ -248,7 +248,7 @@ class ScraperLogicTest {
             snapshot.mediaUrls.contains("http://example.onion/media/a.m3u8"),
         )
         assertTrue(
-            snapshot.mediaUrls.contains("http://example.onion/pic.jpg"),
+            snapshot.mediaUrls.contains("http://example.onion/page/pic.jpg"),
         )
     }
 

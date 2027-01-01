@@ -292,7 +292,17 @@ object ItemMatcher {
         if (start < 0) return null
         val rest = target.substring(start + prefix.length)
         val raw = if (suffix.isEmpty()) {
-            rest.takeWhile { it !in "/?#&" }
+            val id = rest.takeWhile { it !in "/?#&" }
+            val tail = rest.substring(id.length)
+            // /video/123/extra is a different page, not the item;
+            // only a trailing slash/query/fragment may follow.
+            if (tail.isNotEmpty() && tail[0] != '?' && tail[0] != '#' &&
+                !(tail[0] == '/' &&
+                    (tail.length == 1 || tail[1] == '?' || tail[1] == '#'))
+            ) {
+                return null
+            }
+            id
         } else {
             val end = rest.indexOf(suffix)
             if (end <= 0) return null

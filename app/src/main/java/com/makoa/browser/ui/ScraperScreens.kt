@@ -329,9 +329,11 @@ fun ScraperHomeScreen(
                             )
                         }
                         Spacer(Modifier.height(MakoaSpacing.sm))
-                        Row(
+                        FlowRow(
                             horizontalArrangement =
                                 Arrangement.spacedBy(MakoaSpacing.sm),
+                            verticalArrangement =
+                                Arrangement.spacedBy(MakoaSpacing.xs),
                         ) {
                             Button(
                                 onClick = {
@@ -922,7 +924,9 @@ fun DryRunScreen(
             },
             style = MaterialTheme.typography.bodyLarge,
         )
-        if (result.sampleMedia.isEmpty()) {
+        if (result.sampleMedia.isEmpty() &&
+            result.sampleItemId != null
+        ) {
             Text(
                 text = "No allowed media detected on the sample.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -1007,7 +1011,12 @@ fun CrawlProgressScreen(
         Spacer(Modifier.height(MakoaSpacing.xs))
         Text(
             text = phaseLabel(progress.phase) +
-                if (progress.message.isNotBlank()) {
+                if (progress.message.isNotBlank() &&
+                    !progress.message.equals(
+                        phaseLabel(progress.phase),
+                        ignoreCase = true,
+                    )
+                ) {
                     " — ${progress.message}"
                 } else {
                     ""
