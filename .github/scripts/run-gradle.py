@@ -25,7 +25,9 @@ if code != 0:
         except OSError:
             pass
     hits = [l for l in lines if pat.search(l) or l.startswith("LINT ")]
-    shown = hits[:40] if hits else lines[-40:]
+    # Annotation display is capped; lint detail lines first.
+    lint_hits = [l for l in hits if l.startswith("LINT ")]
+    shown = (lint_hits + [l for l in hits if l not in lint_hits])[:40] if hits else lines[-40:]
     for l in shown:
         esc = l.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
         print(f"::error::{esc[:900]}")
