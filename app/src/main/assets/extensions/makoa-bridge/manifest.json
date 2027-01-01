@@ -1,0 +1,37 @@
+{
+  "manifest_version": 2,
+  "name": "Makoa Bridge",
+  "version": "0.1.0",
+  "description": "Built-in bridge for Makoa Browser: media detection, userscript injection proof, and native messaging. Not a user-installable extension.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "makoa-bridge@makoa.browser"
+    }
+  },
+  "permissions": [
+    "webRequest",
+    "webNavigation",
+    "tabs",
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "geckoViewAddons",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "all_frames": false,
+      "js": [
+        "content.js"
+      ],
+      "matches": [
+        "<all_urls>"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

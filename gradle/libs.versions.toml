@@ -1,0 +1,52 @@
+# Pinned versions verified 2027-01-01 against primary Maven metadata.
+# See docs/PHASE0.md for sources and compatibility notes. Do not bump
+# one of agp/kotlin/gradle/compose-bom without re-checking the matrix.
+[versions]
+agp = "9.5.3"
+# Kotlin 2.5.0 is the latest stable, but AGP 9.5 built-in-Kotlin projects
+# and GeckoView 162 (kotlin-stdlib 2.4.21 in its POM) align on 2.4.21.
+# The Compose compiler plugin version must equal the Kotlin version.
+kotlin = "2.4.21"
+composeBom = "2026.12.00"
+activityCompose = "1.13.1"
+coreKtx = "1.20.0"
+lifecycle = "2.11.1"
+coroutines = "1.11.0"
+# GeckoView stable channel, arm64-v8a artifact (S25 primary ABI).
+geckoview = "162.0.20261218144139"
+# tor-android: README advertises 0.4.9.18.2 but that version is NOT on
+# Maven Central (404 verified 2027-01-01); 0.4.9.18.1 is the latest
+# published artifact. Its AAR requires minCompileSdk 37.
+torAndroid = "0.4.9.18.1"
+iptProxy = "5.11.0"
+junit = "4.13.2"
+robolectric = "4.18.1"
+roborazzi = "1.85.0"
+
+[libraries]
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
+androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }
+# TorService status broadcasts use LocalBroadcastManager; declared
+# explicitly rather than relying on tor-android transitive deps.
+androidx-localbroadcastmanager = { group = "androidx.localbroadcastmanager", name = "localbroadcastmanager", version = "1.1.0" }
+androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
+androidx-compose-ui-graphics = { group = "androidx.compose.ui", name = "ui-graphics" }
+androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+androidx-compose-material-icons-core = { group = "androidx.compose.material", name = "material-icons-core" }
+androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
+kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+geckoview-arm64 = { group = "org.mozilla.geckoview", name = "geckoview-arm64-v8a", version.ref = "geckoview" }
+tor-android = { group = "info.guardianproject", name = "tor-android", version.ref = "torAndroid" }
+iptproxy = { group = "com.netzarchitekten", name = "IPtProxy", version.ref = "iptProxy" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
+roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi-compose", version.ref = "roborazzi" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+roborazzi = { id = "io.github.takahirom.roborazzi", version.ref = "roborazzi" }

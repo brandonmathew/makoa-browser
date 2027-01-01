@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          # compileSdk 37 is forced by GeckoView 162 / tor-android
+          # AAR metadata; AGP 9.5 needs build-tools 36.0.0.
+          packages: "platforms;android-37 build-tools;36.0.0"
+
+      - name: Lint
+        run: ./gradlew lintDebug --stacktrace
+
+      # Record mode runs the unit tests plus the Roborazzi
+      # screenshot tests and writes the S25-profile screenshots for
+      # visual review. Once goldens are reviewed and committed under
+      # app/screenshots/, the verify step below enforces them.
+      - name: Unit tests + record screenshots
+        run: ./gradlew recordRoborazziDebug --stacktrace
+
+      - name: Verify screenshots against committed goldens
+        if: hashFiles('app/screenshots/*.png') != ''
+        run: ./gradlew verifyRoborazziDebug --stacktrace
+
+      - name: Build debug APK (arm64-v8a, debug signing only)
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: makoa-browser-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload screenshots for visual QA
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: makoa-browser-screenshots
+          path: |
+            app/screenshots/
+            app/build/outputs/roborazzi/
+          if-no-files-found: warn

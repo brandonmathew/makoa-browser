@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Deep ocean gradient placeholder until final icon direction is chosen. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#0B2A3C"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:fillColor="#0E3A52"
+        android:pathData="M0,72c18,-10 36,-10 54,0s36,10 54,0v36h-108z" />
+</vector>

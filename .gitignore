@@ -1,0 +1,38 @@
+# Gradle / Android build output
+.gradle/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Signing material — never commit. The stable release keystore lives
+# in GitHub Actions secrets + the owner's backup, not in this repo.
+*.keystore
+*.jks
+keystore.properties
+
+# Personal data: site configs, userscripts, crash logs, downloads.
+# These belong on-device only and must never enter this public repo.
+*.user.js
+site-configs/
+crashlog.txt
+crash-*.txt
+
+# Roborazzi failure/compare outputs (reviewed goldens under
+# app/screenshots/ ARE committed once approved).
+**/*_compare.png
+app/build/outputs/roborazzi/
+
+# OS noise
+.DS_Store
+Thumbs.db
