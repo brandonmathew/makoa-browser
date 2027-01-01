@@ -153,6 +153,7 @@ fun MakoaShell(
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.weight(1f, fill = false),
                         ) {
                             Text(
                                 text = when {
@@ -171,7 +172,7 @@ fun MakoaShell(
                                     horizontal = MakoaSpacing.sm + MakoaSpacing.xs,
                                     vertical = MakoaSpacing.xs + 2.dp,
                                 ),
-                                maxLines = 1,
+                                maxLines = 2,
                             )
                         }
                     } else if (
@@ -221,24 +222,27 @@ fun MakoaShell(
                             // padlock (Phase 5 audit).
                             val secure = SearchEngine.isOnion(tab.url) ||
                                 tab.url.startsWith("https://")
+                            val insecure =
+                                tab.url.startsWith("http://") && !secure
                             Icon(
-                                imageVector = if (secure) {
-                                    Icons.Filled.Lock
-                                } else {
-                                    Icons.Filled.Warning
+                                imageVector = when {
+                                    secure -> Icons.Filled.Lock
+                                    insecure -> Icons.Filled.Warning
+                                    else -> Icons.Filled.Search
                                 },
                                 contentDescription = when {
                                     SearchEngine.isOnion(tab.url) ->
                                         "Onion service"
                                     tab.url.startsWith("https://") ->
                                         "Secure connection"
-                                    else -> "Not secure"
+                                    insecure -> "Not secure"
+                                    else -> "Search"
                                 },
-                                tint = if (secure) {
+                                tint = if (insecure) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
                                     MaterialTheme.colorScheme
                                         .onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.error
                                 },
                             )
                         },
