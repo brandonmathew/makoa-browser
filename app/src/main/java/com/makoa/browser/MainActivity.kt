@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,6 +18,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.lifecycleScope
 import androidx.core.content.FileProvider
 import com.makoa.browser.bookmarks.BookmarkRepository
@@ -24,18 +27,32 @@ import com.makoa.browser.crash.Redactor
 import com.makoa.browser.downloads.DownloadItem
 import com.makoa.browser.media.DetectedMedia
 import com.makoa.browser.media.MediaKind
+import com.makoa.browser.scraper.AutoDetectUiState
+import com.makoa.browser.scraper.ConfigJson
+import com.makoa.browser.scraper.DryRunUiState
+import com.makoa.browser.scraper.SiteConfig
 import com.makoa.browser.search.SearchEngine
 import com.makoa.browser.ui.BookmarksScreen
 import com.makoa.browser.ui.DownloadsScreen
 import com.makoa.browser.ui.VariantPickerDialog
 import com.makoa.browser.ui.VariantPickerState
 import com.makoa.browser.ui.MakoaShell
+import com.makoa.browser.ui.AutoDetectReviewScreen
+import com.makoa.browser.ui.CrawlProgressScreen
+import com.makoa.browser.ui.DryRunLoadingScreen
+import com.makoa.browser.ui.DryRunScreen
+import com.makoa.browser.ui.ScraperErrorScreen
+import com.makoa.browser.ui.ScraperHomeScreen
 import com.makoa.browser.ui.SettingsScreen
+import com.makoa.browser.ui.SiteConfigEditorScreen
 import com.makoa.browser.ui.TabTrayScreen
 import com.makoa.browser.ui.theme.MakoaTheme
 import kotlinx.coroutines.launch
 
-private enum class Screen { BROWSER, TABS, BOOKMARKS, SETTINGS, DOWNLOADS }
+private enum class Screen {
+    BROWSER, TABS, BOOKMARKS, SETTINGS, DOWNLOADS,
+    SCRAPER, CONFIG_EDITOR, AUTODETECT, DRYRUN, CRAWL,
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -62,6 +79,60 @@ class MainActivity : ComponentActivity() {
                 var variantPicker by remember {
                     mutableStateOf<VariantPickerState?>(null)
                 }
+                val scraperConfigs by app.scraperRepository
+                    .observeConfigs()
+                    .collectAsState(initial = emptyList())
+                val resumeStates by app.scraperRepository
+                    .observeResumeStates()
+                    .collectAsState(initial = emptyList())
+                val crawlProgress by app.scraperController.progress
+                    .collectAsState()
+                val dryRunState by app.scraperController.dryRun
+                    .collectAsState()
+                val autoDetectState by app.scraperController.autoDetect
+                    .collectAsState()
+                var editingConfig by remember {
+                    mutableStateOf<SiteConfig?>(null)
+                }
+                var editorIsNew by remember { mutableStateOf(false) }
+                var editorNotes by remember {
+                    mutableStateOf<List<String>>(emptyList())
+                }
+                var scraperMessage by remember {
+                    mutableStateOf<String?>(null)
+                }
+                // Screen stays awake while a crawl runs (visible-tab
+                // mode; no background running by design).
+                DisposableEffect(crawlProgress.isActive) {
+                    if (crawlProgress.isActive) {
+                        window.addFlags(
+                            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                        )
+                    } else {
+                        window.clearFlags(
+                            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                        )
+                    }
+                    onDispose {
+                        window.clearFlags(
+                            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                        )
+                    }
+                }
+                LaunchedEffect(autoDetectState) {
+                    if (autoDetectState is AutoDetectUiState.Ready &&
+                        screen == Screen.SCRAPER
+                    ) {
+                        screen = Screen.AUTODETECT
+                    }
+                }
+                LaunchedEffect(dryRunState) {
+                    if (dryRunState !is DryRunUiState.Idle &&
+                        screen == Screen.SCRAPER
+                    ) {
+                        screen = Screen.DRYRUN
+                    }
+                }
                 val folderPicker = rememberLauncherForActivityResult(
                     ActivityResultContracts.OpenDocumentTree(),
                 ) { uri ->
@@ -79,6 +150,95 @@ class MainActivity : ComponentActivity() {
                 }
                 fun chooseDownloadFolder() {
                     folderPicker.launch(null)
+                }
+                var configFolderCallback by remember {
+                    mutableStateOf<((SiteConfig) -> Unit)?>(null)
+                }
+                var configFolderDraft by remember {
+                    mutableStateOf<SiteConfig?>(null)
+                }
+                val configFolderPicker = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocumentTree(),
+                ) { uri ->
+                    val draft = configFolderDraft
+                    val callback = configFolderCallback
+                    if (uri != null && draft != null && callback != null) {
+                        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        runCatching {
+                            contentResolver.takePersistableUriPermission(
+                                uri,
+                                flags,
+                            )
+                        }
+                        callback(
+                            draft.copy(
+                                saveFolderUri = uri.toString(),
+                                saveFolderName = app.downloadStorage
+                                    .safFolderName(uri.toString()),
+                            ),
+                        )
+                    }
+                    configFolderCallback = null
+                    configFolderDraft = null
+                }
+                val importPicker = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocument(),
+                ) { uri ->
+                    if (uri != null) {
+                        lifecycleScope.launch {
+                            val text = runCatching {
+                                contentResolver.openInputStream(uri)
+                                    ?.bufferedReader()
+                                    ?.use { it.readText() }
+                            }.getOrNull()
+                            if (text == null) {
+                                scraperMessage =
+                                    "Could not read that file."
+                                return@launch
+                            }
+                            ConfigJson.importAll(text).fold(
+                                onSuccess = { configs ->
+                                    var saved = 0
+                                    configs.forEach { config ->
+                                        if (app.scraperRepository
+                                                .save(config).isSuccess
+                                        ) {
+                                            saved++
+                                        }
+                                    }
+                                    scraperMessage =
+                                        "Imported $saved config(s). " +
+                                            "Save folders are not " +
+                                            "imported — set them in " +
+                                            "each config if needed."
+                                },
+                                onFailure = { error ->
+                                    scraperMessage =
+                                        "Import failed: " +
+                                            (error.message
+                                                ?: "invalid file")
+                                },
+                            )
+                        }
+                    }
+                }
+                var exportText by remember { mutableStateOf<String?>(null) }
+                val exportPicker = rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument(
+                        "application/json",
+                    ),
+                ) { uri ->
+                    val text = exportText
+                    if (uri != null && text != null) {
+                        runCatching {
+                            contentResolver.openOutputStream(uri, "w")
+                                ?.use { it.write(text.toByteArray()) }
+                        }.onFailure {
+                            scraperMessage = "Export failed."
+                        }
+                    }
+                    exportText = null
                 }
                 fun downloadMedia(media: DetectedMedia) {
                     if (media.kind == MediaKind.HLS) {
@@ -124,7 +284,12 @@ class MainActivity : ComponentActivity() {
                 }
 
                 BackHandler(enabled = screen != Screen.BROWSER) {
-                    screen = Screen.BROWSER
+                    screen = when (screen) {
+                        Screen.CONFIG_EDITOR, Screen.AUTODETECT,
+                        Screen.DRYRUN, Screen.CRAWL,
+                        -> Screen.SCRAPER
+                        else -> Screen.BROWSER
+                    }
                 }
                 BackHandler(
                     enabled = screen == Screen.BROWSER && activeTab.canGoBack,
@@ -186,6 +351,7 @@ class MainActivity : ComponentActivity() {
                             app.geckoEngine.load(it.url)
                         },
                         onOpenDownloads = { screen = Screen.DOWNLOADS },
+                        onOpenScraper = { screen = Screen.SCRAPER },
                         geckoSession = app.geckoEngine.activeSession,
                     )
 
@@ -279,6 +445,206 @@ class MainActivity : ComponentActivity() {
                             app.downloadEngine.clearFinished()
                         },
                         onChooseFolder = { chooseDownloadFolder() },
+                    )
+                    Screen.SCRAPER -> ScraperHomeScreen(
+                        configs = scraperConfigs,
+                        resumeStates = resumeStates
+                            .associateBy { it.configId },
+                        progress = crawlProgress,
+                        torState = torState,
+                        autoDetectLoading =
+                            autoDetectState is AutoDetectUiState.Loading,
+                        onBack = { screen = Screen.BROWSER },
+                        onNew = {
+                            editingConfig = SiteConfig()
+                            editorIsNew = true
+                            editorNotes = emptyList()
+                            screen = Screen.CONFIG_EDITOR
+                        },
+                        onAutoDetect = {
+                            app.scraperController.autoDetectCurrentPage()
+                        },
+                        onImport = {
+                            importPicker.launch(
+                                arrayOf("application/json", "text/plain"),
+                            )
+                        },
+                        onEdit = { config ->
+                            editingConfig = config
+                            editorIsNew = false
+                            editorNotes = emptyList()
+                            screen = Screen.CONFIG_EDITOR
+                        },
+                        onDuplicate = { config ->
+                            lifecycleScope.launch {
+                                app.scraperRepository.duplicate(config)
+                            }
+                        },
+                        onDelete = { config ->
+                            lifecycleScope.launch {
+                                app.scraperRepository.delete(config)
+                            }
+                        },
+                        onExport = { config ->
+                            exportText = ConfigJson.export(config)
+                            val safeName = config.name
+                                .replace(
+                                    Regex("[^A-Za-z0-9._-]"),
+                                    "_",
+                                )
+                                .ifBlank { "site-config" }
+                            exportPicker.launch("$safeName.json")
+                        },
+                        onDryRun = { config ->
+                            app.scraperController.dryRun(config)
+                        },
+                        onRun = { config, resume ->
+                            app.scraperController.startCrawl(config, resume)
+                            screen = Screen.CRAWL
+                        },
+                        onDiscardResume = { config ->
+                            app.scraperController.discardResume(config.id)
+                        },
+                        onOpenProgress = { screen = Screen.CRAWL },
+                    )
+                    Screen.CONFIG_EDITOR -> {
+                        val draft = editingConfig
+                        if (draft == null) {
+                            screen = Screen.SCRAPER
+                        } else {
+                            SiteConfigEditorScreen(
+                                initial = draft,
+                                isNew = editorIsNew,
+                                proposalNotes = editorNotes,
+                                onBack = { screen = Screen.SCRAPER },
+                                onSave = { config ->
+                                    lifecycleScope.launch {
+                                        app.scraperRepository.save(config)
+                                            .fold(
+                                                onSuccess = {
+                                                    screen = Screen.SCRAPER
+                                                },
+                                                onFailure = { error ->
+                                                    scraperMessage =
+                                                        error.message
+                                                            ?: "Save failed"
+                                                },
+                                            )
+                                    }
+                                },
+                                onChooseFolder = { config, callback ->
+                                    configFolderDraft = config
+                                    configFolderCallback = callback
+                                    configFolderPicker.launch(null)
+                                },
+                            )
+                        }
+                    }
+                    Screen.AUTODETECT -> when (val state = autoDetectState) {
+                        is AutoDetectUiState.Ready ->
+                            AutoDetectReviewScreen(
+                                proposal = state.proposal,
+                                onBack = { screen = Screen.SCRAPER },
+                                onEditProposal = { config ->
+                                    editingConfig = config
+                                    editorIsNew = true
+                                    editorNotes = state.proposal.notes
+                                    app.scraperController.clearAutoDetect()
+                                    screen = Screen.CONFIG_EDITOR
+                                },
+                                onDiscard = {
+                                    app.scraperController.clearAutoDetect()
+                                    screen = Screen.SCRAPER
+                                },
+                            )
+                        is AutoDetectUiState.Failed -> ScraperErrorScreen(
+                            title = "Auto-detect",
+                            message = state.message,
+                            onBack = {
+                                app.scraperController.clearAutoDetect()
+                                screen = Screen.SCRAPER
+                            },
+                        )
+                        else -> DryRunLoadingScreen(
+                            onBack = { screen = Screen.SCRAPER },
+                        )
+                    }
+                    Screen.DRYRUN -> when (val state = dryRunState) {
+                        is DryRunUiState.Loading -> DryRunLoadingScreen(
+                            onBack = { screen = Screen.SCRAPER },
+                        )
+                        is DryRunUiState.Ready -> DryRunScreen(
+                            config = state.config,
+                            result = state.result,
+                            onBack = {
+                                app.scraperController.clearDryRun()
+                                screen = Screen.SCRAPER
+                            },
+                            onRunCrawl = {
+                                app.scraperController.clearDryRun()
+                                app.scraperController.startCrawl(
+                                    state.config,
+                                    resume = false,
+                                )
+                                screen = Screen.CRAWL
+                            },
+                        )
+                        is DryRunUiState.Failed -> ScraperErrorScreen(
+                            title = "Dry run",
+                            message = state.message,
+                            onBack = {
+                                app.scraperController.clearDryRun()
+                                screen = Screen.SCRAPER
+                            },
+                        )
+                        DryRunUiState.Idle -> DryRunLoadingScreen(
+                            onBack = { screen = Screen.SCRAPER },
+                        )
+                    }
+                    Screen.CRAWL -> CrawlProgressScreen(
+                        progress = crawlProgress,
+                        torState = torState,
+                        onBack = { screen = Screen.SCRAPER },
+                        onPause = { app.scraperController.pauseCrawl() },
+                        onResume = { app.scraperController.resumeCrawl() },
+                        onStop = { app.scraperController.stopCrawl() },
+                        onOpenBrowser = { screen = Screen.BROWSER },
+                        onOpenDownloads = { screen = Screen.DOWNLOADS },
+                    )
+                }
+
+                scraperMessage?.let { message ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { scraperMessage = null },
+                        title = { androidx.compose.material3.Text("Scraper") },
+                        text = { androidx.compose.material3.Text(message) },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = { scraperMessage = null },
+                            ) { androidx.compose.material3.Text("OK") }
+                        },
+                    )
+                }
+                if (autoDetectState is AutoDetectUiState.Failed &&
+                    screen == Screen.SCRAPER
+                ) {
+                    val message =
+                        (autoDetectState as AutoDetectUiState.Failed).message
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = {
+                            app.scraperController.clearAutoDetect()
+                        },
+                        title = {
+                            androidx.compose.material3.Text("Auto-detect")
+                        },
+                        text = { androidx.compose.material3.Text(message) },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    app.scraperController.clearAutoDetect()
+                                },
+                            ) { androidx.compose.material3.Text("OK") }
+                        },
                     )
                 }
 

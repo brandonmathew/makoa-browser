@@ -10,7 +10,12 @@ import com.makoa.browser.downloads.DownloadStorage
 import com.makoa.browser.downloads.Filenames
 import com.makoa.browser.gecko.GeckoEngine
 import com.makoa.browser.media.MediaClassifier
+import com.makoa.browser.scraper.ScraperController
+import com.makoa.browser.scraper.ScraperDatabase
+import com.makoa.browser.scraper.ScraperRepository
 import com.makoa.browser.settings.SettingsRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import com.makoa.browser.tor.TorConfig
 import com.makoa.browser.tor.TorController
 
@@ -27,6 +32,10 @@ class MakoaApp : Application() {
     lateinit var downloadEngine: DownloadEngine
         private set
     lateinit var downloadStorage: DownloadStorage
+        private set
+    lateinit var scraperRepository: ScraperRepository
+        private set
+    lateinit var scraperController: ScraperController
         private set
 
     override fun onCreate() {
@@ -70,5 +79,40 @@ class MakoaApp : Application() {
             },
         )
         downloadEngine.start()
+
+        val scraperDb = ScraperDatabase.get(this)
+        scraperRepository = ScraperRepository(
+            scraperDb.siteConfigDao(),
+            scraperDb.crawlResumeDao(),
+        )
+        scraperController = ScraperController(
+            context = this,
+            repository = scraperRepository,
+            gecko = geckoEngine,
+            downloads = downloadEngine,
+            storage = downloadStorage,
+            globalFolderUri = {
+                settingsRepository.settings.value.downloadFolderUri
+            },
+            isTorReady = { torController.state.value.isReady },
+            socksPort = { TorConfig.SOCKS_PORT },
+            rotateIdentity = {
+                // Clear state first, then NEWNYM, then wait for Tor
+                // to be usable again before the crawl continues.
+                val cleared = CompletableDeferred<Unit>()
+                geckoEngine.clearSiteDataAndResetTabs {
+                    cleared.complete(Unit)
+                }
+                cleared.await()
+                torController.newIdentity()
+                var waitedMs = 0
+                while (!torController.state.value.isReady &&
+                    waitedMs < 60_000
+                ) {
+                    delay(500)
+                    waitedMs += 500
+                }
+            },
+        )
     }
 }

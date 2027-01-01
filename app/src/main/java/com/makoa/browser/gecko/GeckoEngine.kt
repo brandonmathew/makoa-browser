@@ -8,6 +8,8 @@ import com.makoa.browser.media.DetectedMedia
 import com.makoa.browser.media.MediaClassifier
 import com.makoa.browser.media.MediaAttribution
 import com.makoa.browser.media.MediaKind
+import com.makoa.browser.scraper.PageLink
+import com.makoa.browser.scraper.PageSnapshot
 import com.makoa.browser.settings.SecurityLevel
 import com.makoa.browser.tabs.TabState
 import com.makoa.browser.tabs.TabsState
@@ -15,6 +17,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
@@ -31,7 +36,14 @@ import java.io.File
 
 data class BrowserState(
     val tabsState: TabsState = TabsState(),
+    /** The user's global security level setting. */
     val securityLevel: SecurityLevel = SecurityLevel.STANDARD,
+    /**
+     * Scraper runs force Standard for their site, visibly: the
+     * global setting is untouched, this flag makes the effective
+     * level Standard while a crawl/dry-run/auto-detect is active.
+     */
+    val scraperStandardOverride: Boolean = false,
     val extensionReady: Boolean = false,
     val contentScriptProofCount: Int = 0,
     val userscriptProofReceived: Boolean = false,
@@ -40,6 +52,12 @@ data class BrowserState(
     val lastError: String? = null,
 ) {
     val activeTab: TabState get() = tabsState.activeTab
+    val effectiveSecurityLevel: SecurityLevel
+        get() = if (scraperStandardOverride) {
+            SecurityLevel.STANDARD
+        } else {
+            securityLevel
+        }
     // Convenience mirrors of the active tab (shell/diagnostics).
     val currentUrl: String get() = activeTab.url
     val title: String get() = activeTab.title
@@ -77,6 +95,8 @@ class GeckoEngine(
         private set
 
     private val sessions = mutableMapOf<Long, GeckoSession>()
+    private val snapshotRequests =
+        mutableMapOf<String, CompletableDeferred<PageSnapshot?>>()
     private var nativePort: WebExtension.Port? = null
     private var started = false
 
@@ -168,7 +188,7 @@ class GeckoEngine(
 
     private fun openSessionFor(tabId: Long): GeckoSession {
         sessions[tabId]?.let { return it }
-        val level = _state.value.securityLevel
+        val level = _state.value.effectiveSecurityLevel
         val session = GeckoSession(
             GeckoSessionSettings.Builder()
                 .usePrivateMode(true)
@@ -204,7 +224,7 @@ class GeckoEngine(
         // Per-load JS policy for direct loads (extension blocks
         // script requests for link-click navigations at Safer).
         session.settings.allowJavascript =
-            _state.value.securityLevel.javascriptAllowed(url)
+            _state.value.effectiveSecurityLevel.javascriptAllowed(url)
         session.loadUri(url)
     }
 
@@ -277,12 +297,103 @@ class GeckoEngine(
 
     fun setSecurityLevel(level: SecurityLevel) {
         _state.update { it.copy(securityLevel = level) }
+        applyEffectiveSecurityLevel()
+    }
+
+    /**
+     * Scraper Standard override: while active, the effective level
+     * is Standard (JS on) for the crawl, whatever the global
+     * setting is. The shell shows this; the global setting itself
+     * is never changed silently.
+     */
+    fun setScraperStandardOverride(enabled: Boolean) {
+        _state.update { it.copy(scraperStandardOverride = enabled) }
+        applyEffectiveSecurityLevel()
+    }
+
+    private fun applyEffectiveSecurityLevel() {
         if (!::runtime.isInitialized) return
+        val level = _state.value.effectiveSecurityLevel
         assertAndVerifyPrefs(GeckoPrefs.securityLevelPrefs, level) { /* best effort */ }
         sessions.values.forEach { session ->
             session.settings.allowJavascript = level != SecurityLevel.SAFEST
         }
         sendPolicyToExtension(level)
+    }
+
+    /**
+     * Asks the bridge extension to collect links/media from the
+     * active tab (real querySelectorAll when selectors are given).
+     * Returns null on timeout / no content script (JS-off page).
+     */
+    suspend fun collectActivePage(
+        itemSelector: String = "",
+        mediaSelector: String = "",
+        timeoutMs: Long = 10_000,
+    ): PageSnapshot? {
+        val port = nativePort ?: return null
+        val requestId = "snap-${System.nanoTime()}"
+        val deferred = CompletableDeferred<PageSnapshot?>()
+        synchronized(snapshotRequests) {
+            snapshotRequests[requestId] = deferred
+        }
+        port.postMessage(
+            JSONObject()
+                .put("type", "collect-page")
+                .put("requestId", requestId)
+                .put("itemSelector", itemSelector)
+                .put("mediaSelector", mediaSelector),
+        )
+        val result = withTimeoutOrNull(timeoutMs) { deferred.await() }
+        synchronized(snapshotRequests) { snapshotRequests.remove(requestId) }
+        return result
+    }
+
+    private fun onPageSnapshot(json: JSONObject) {
+        val requestId = json.optString("requestId")
+        val deferred = synchronized(snapshotRequests) {
+            snapshotRequests.remove(requestId)
+        } ?: return
+        if (json.optString("type") == "page-snapshot-error") {
+            deferred.complete(null)
+            return
+        }
+        val links = mutableListOf<PageLink>()
+        val linksJson = json.optJSONArray("links") ?: JSONArray()
+        for (i in 0 until linksJson.length()) {
+            val entry = linksJson.optJSONObject(i) ?: continue
+            val url = entry.optString("url")
+            if (url.isEmpty()) continue
+            links += PageLink(
+                url = url,
+                text = entry.optString("text"),
+                rel = entry.optString("rel"),
+                className = entry.optString("className"),
+                elementId = entry.optString("elementId"),
+            )
+        }
+        val media = mutableListOf<String>()
+        val mediaJson = json.optJSONArray("mediaUrls") ?: JSONArray()
+        for (i in 0 until mediaJson.length()) {
+            mediaJson.optString(i).takeIf { it.isNotEmpty() }
+                ?.let { media += it }
+        }
+        val selectorMedia = mutableListOf<String>()
+        val selectorJson = json.optJSONArray("selectorMediaUrls")
+            ?: JSONArray()
+        for (i in 0 until selectorJson.length()) {
+            selectorJson.optString(i).takeIf { it.isNotEmpty() }
+                ?.let { selectorMedia += it }
+        }
+        deferred.complete(
+            PageSnapshot(
+                url = json.optString("url"),
+                title = json.optString("title"),
+                links = links,
+                mediaUrls = media,
+                selectorMediaUrls = selectorMedia,
+            ),
+        )
     }
 
     private fun sendPolicyToExtension(level: SecurityLevel) {
@@ -427,6 +538,7 @@ class GeckoEngine(
                 "userscript-proof" -> _state.update {
                     it.copy(userscriptProofReceived = true)
                 }
+                "page-snapshot", "page-snapshot-error" -> onPageSnapshot(json)
             }
             return GeckoResult.fromValue(true)
         }
@@ -451,7 +563,7 @@ class GeckoEngine(
                 }
             })
             port.postMessage(JSONObject().put("type", "ping"))
-            sendPolicyToExtension(_state.value.securityLevel)
+            sendPolicyToExtension(_state.value.effectiveSecurityLevel)
         }
     }
 

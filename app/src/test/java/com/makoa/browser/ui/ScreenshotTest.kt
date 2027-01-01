@@ -20,6 +20,15 @@ import com.makoa.browser.gecko.BrowserState
 import com.makoa.browser.media.DetectedMedia
 import com.makoa.browser.media.MediaKind
 import com.makoa.browser.settings.AppSettings
+import com.makoa.browser.scraper.AutoDetect
+import com.makoa.browser.scraper.CrawlPhase
+import com.makoa.browser.scraper.CrawlProgress
+import com.makoa.browser.scraper.CrawlResumeState
+import com.makoa.browser.scraper.DryRunResult
+import com.makoa.browser.scraper.ItemLink
+import com.makoa.browser.scraper.PageLink
+import com.makoa.browser.scraper.PageSnapshot
+import com.makoa.browser.scraper.SiteConfig
 import com.makoa.browser.settings.SecurityLevel
 import com.makoa.browser.tabs.TabState
 import com.makoa.browser.tabs.TabsState
@@ -674,4 +683,269 @@ class ScreenshotTest {
             AppSettings(downloadFolderName = "Downloads"),
         )
     }
+
+    // --- Scraper (Phase 3) ---
+
+    private val sampleConfig = SiteConfig.example().copy(
+        id = 1,
+        name = "Example onion listing",
+        saveFolderName = "Downloads",
+    )
+    private val sampleConfig2 = sampleConfig.copy(
+        id = 2,
+        name = "Photo archive with a long name that must ellipsize",
+        listingTemplate = "https://example.com/gallery?page={page}",
+        itemPattern = "/photo/{id}",
+    )
+
+    @Composable
+    private fun scraperHome(
+        configs: List<SiteConfig>,
+        progress: CrawlProgress = CrawlProgress(),
+        torState: TorState = TorState.On(9150),
+    ) {
+        ScraperHomeScreen(
+            configs = configs,
+            resumeStates = mapOf(
+                1L to CrawlResumeState(
+                    configId = 1,
+                    nextPage = 3,
+                    saved = 12,
+                    inaccessible = 4,
+                ),
+            ),
+            progress = progress,
+            torState = torState,
+            autoDetectLoading = false,
+            onBack = {},
+            onNew = {},
+            onAutoDetect = {},
+            onImport = {},
+            onEdit = {},
+            onDuplicate = {},
+            onDelete = {},
+            onExport = {},
+            onDryRun = {},
+            onRun = { _, _ -> },
+            onDiscardResume = {},
+            onOpenProgress = {},
+        )
+    }
+
+    @Test
+    fun scraperHomeLight() = capture("scraper_home_light", false, 1.0f) {
+        scraperHome(listOf(sampleConfig, sampleConfig2))
+    }
+
+    @Test
+    fun scraperHomeEmptyDark() =
+        capture("scraper_home_empty_dark", true, 1.0f) {
+            scraperHome(emptyList())
+        }
+
+    @Test
+    fun scraperHomeFont13Dark() =
+        capture("scraper_home_dark_font13", true, 1.3f) {
+            scraperHome(listOf(sampleConfig))
+        }
+
+    @Test
+    fun scraperHomeTorOffLight() =
+        capture("scraper_home_tor_off_light", false, 1.0f) {
+            scraperHome(
+                listOf(sampleConfig),
+                torState = TorState.Starting(45, "Loading relay descriptors"),
+            )
+        }
+
+    @Test
+    fun scraperEditorLight() = capture("scraper_editor_light", false, 1.0f) {
+        SiteConfigEditorScreen(
+            initial = sampleConfig,
+            isNew = false,
+            onBack = {},
+            onSave = {},
+            onChooseFolder = { _, _ -> },
+        )
+    }
+
+    @Test
+    fun scraperEditorDarkFont13() =
+        capture("scraper_editor_dark_font13", true, 1.3f) {
+            SiteConfigEditorScreen(
+                initial = SiteConfig(),
+                isNew = true,
+                onBack = {},
+                onSave = {},
+                onChooseFolder = { _, _ -> },
+            )
+        }
+
+    @Test
+    fun scraperEditorSavingSectionLight() = capture(
+        "scraper_editor_saving_light", false, 1.0f,
+        scrollToText = "Filename template",
+    ) {
+        SiteConfigEditorScreen(
+            initial = sampleConfig,
+            isNew = false,
+            onBack = {},
+            onSave = {},
+            onChooseFolder = { _, _ -> },
+        )
+    }
+
+    @Test
+    fun autoDetectReviewLight() =
+        capture("scraper_autodetect_light", false, 1.0f) {
+            val snapshot = PageSnapshot(
+                url = "http://example.onion/page/2",
+                title = "Listing",
+                links = listOf(
+                    PageLink("http://example.onion/", "Home"),
+                    PageLink("http://example.onion/video/382985"),
+                    PageLink("http://example.onion/video/382986"),
+                    PageLink("http://example.onion/video/382987"),
+                    PageLink(
+                        "http://example.onion/page/3",
+                        "Next",
+                        rel = "next",
+                    ),
+                ),
+            )
+            AutoDetectReviewScreen(
+                proposal = AutoDetect.propose(snapshot),
+                onBack = {},
+                onEditProposal = {},
+                onDiscard = {},
+            )
+        }
+
+    @Test
+    fun dryRunLight() = capture("scraper_dryrun_light", false, 1.0f) {
+        DryRunScreen(
+            config = sampleConfig,
+            result = DryRunResult(
+                listingDescription = "Listing page 1",
+                items = listOf(
+                    ItemLink("http://example.onion/video/382985", "382985"),
+                    ItemLink("http://example.onion/video/382986", "382986"),
+                    ItemLink("http://example.onion/video/382987", "382987"),
+                ),
+                alreadySavedIds = listOf("382986"),
+                sampleItemId = "382985",
+                sampleMedia = listOf(mediaTab.detectedMedia[0]),
+                sampleAccessible = true,
+                notes = emptyList(),
+            ),
+            onBack = {},
+            onRunCrawl = {},
+        )
+    }
+
+    @Test
+    fun dryRunEmptyDarkFont13() =
+        capture("scraper_dryrun_empty_dark_font13", true, 1.3f) {
+            DryRunScreen(
+                config = sampleConfig,
+                result = DryRunResult(
+                    listingDescription = "Listing page 1",
+                    items = emptyList(),
+                    alreadySavedIds = emptyList(),
+                    sampleItemId = null,
+                    sampleMedia = emptyList(),
+                    sampleAccessible = null,
+                    notes = listOf(
+                        "No item links matched. Check the item " +
+                            "pattern or selector.",
+                    ),
+                ),
+                onBack = {},
+                onRunCrawl = {},
+            )
+        }
+
+    private fun crawlProgress(phase: CrawlPhase) = CrawlProgress(
+        configId = 1,
+        configName = "Example onion listing",
+        phase = phase,
+        page = 3,
+        itemIndex = 7,
+        itemTotal = 24,
+        currentId = "382985",
+        saved = 12,
+        skippedExisting = 3,
+        inaccessible = 4,
+        failed = 1,
+        rotations = 2,
+        successesSinceRotation = 2,
+        message = when (phase) {
+            CrawlPhase.RUNNING -> "Saving 382985"
+            CrawlPhase.PAUSED -> "Paused"
+            CrawlPhase.TOR_OFF -> "Tor is not connected — crawl paused"
+            CrawlPhase.STOPPED -> "Stopped — resume state saved"
+            CrawlPhase.COMPLETE -> "No items on page 9 — done"
+            CrawlPhase.ERROR -> "Listing page could not be loaded"
+            CrawlPhase.IDLE -> ""
+        },
+        hasResumeState = phase == CrawlPhase.STOPPED,
+    )
+
+    @Composable
+    private fun crawlScreen(
+        phase: CrawlPhase,
+        torState: TorState = TorState.On(9150),
+    ) {
+        CrawlProgressScreen(
+            progress = crawlProgress(phase),
+            torState = torState,
+            onBack = {},
+            onPause = {},
+            onResume = {},
+            onStop = {},
+            onOpenBrowser = {},
+            onOpenDownloads = {},
+        )
+    }
+
+    @Test
+    fun crawlRunningLight() = capture("scraper_crawl_running_light", false, 1.0f) {
+        crawlScreen(CrawlPhase.RUNNING)
+    }
+
+    @Test
+    fun crawlPausedDark() = capture("scraper_crawl_paused_dark", true, 1.0f) {
+        crawlScreen(CrawlPhase.PAUSED)
+    }
+
+    @Test
+    fun crawlTorOffLight() = capture("scraper_crawl_tor_off_light", false, 1.0f) {
+        crawlScreen(
+            CrawlPhase.TOR_OFF,
+            torState = TorState.Starting(45, "Loading relay descriptors"),
+        )
+    }
+
+    @Test
+    fun crawlCompleteDarkFont13() =
+        capture("scraper_crawl_complete_dark_font13", true, 1.3f) {
+            crawlScreen(CrawlPhase.COMPLETE)
+        }
+
+    @Test
+    fun crawlErrorLight() = capture("scraper_crawl_error_light", false, 1.0f) {
+        crawlScreen(CrawlPhase.ERROR)
+    }
+
+    @Test
+    fun shellScraperOverrideLight() =
+        capture("shell_scraper_override_light", false, 1.0f) {
+            shell(
+                TorState.On(9150),
+                browserState(level = SecurityLevel.SAFER).copy(
+                    scraperStandardOverride = true,
+                ),
+                addressText = "example.onion/page/2",
+            )
+        }
 }

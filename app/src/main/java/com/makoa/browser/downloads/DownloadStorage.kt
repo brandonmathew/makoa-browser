@@ -49,6 +49,33 @@ class DownloadStorage(private val context: Context) {
         }.getOrNull()
     }
 
+    /**
+     * Names (with sizes) of completed files in the save folder, for
+     * scraper dedupe. Partials never live here, so a listed file is
+     * a completed file. Empty when the folder is unavailable.
+     */
+    fun listSavedFiles(safTreeUri: String?): Map<String, Long> {
+        if (!safTreeUri.isNullOrBlank() && hasPersistedGrant(safTreeUri)) {
+            val tree = runCatching {
+                DocumentFile.fromTreeUri(appContext, Uri.parse(safTreeUri))
+            }.getOrNull() ?: return emptyMap()
+            return runCatching {
+                tree.listFiles()
+                    .filter { it.isFile }
+                    .mapNotNull { doc ->
+                        doc.name?.let { it to doc.length() }
+                    }
+                    .toMap()
+            }.getOrDefault(emptyMap())
+        }
+        return runCatching {
+            defaultDir().listFiles()
+                ?.filter { it.isFile }
+                ?.associate { it.name to it.length() }
+                ?: emptyMap()
+        }.getOrDefault(emptyMap())
+    }
+
     fun hasPersistedGrant(treeUri: String?): Boolean {
         if (treeUri.isNullOrBlank()) return false
         val uri = Uri.parse(treeUri)
@@ -63,12 +90,14 @@ class DownloadStorage(private val context: Context) {
      * copy for SAF; rename for the default dir when possible.
      * Throws IOException on failure; the partial is kept then.
      */
+    data class FinalizedFile(val fileName: String, val uri: String)
+
     fun finalizeDownload(
         partial: File,
         fileName: String,
         mimeType: String?,
         safTreeUri: String?,
-    ): String {
+    ): FinalizedFile {
         if (!partial.exists() || partial.length() == 0L) {
             throw IOException("Downloaded file is empty")
         }
@@ -78,7 +107,7 @@ class DownloadStorage(private val context: Context) {
         return finalizeToDefaultDir(partial, fileName)
     }
 
-    private fun finalizeToDefaultDir(partial: File, fileName: String): String {
+    private fun finalizeToDefaultDir(partial: File, fileName: String): FinalizedFile {
         val dir = defaultDir()
         val existing = dir.list()?.toSet().orEmpty()
         val uniqueName = Filenames.unique(fileName) { candidate ->
@@ -98,7 +127,7 @@ class DownloadStorage(private val context: Context) {
             }
             partial.delete()
         }
-        return Uri.fromFile(destination).toString()
+        return FinalizedFile(uniqueName, Uri.fromFile(destination).toString())
     }
 
     private fun finalizeToSaf(
@@ -106,7 +135,7 @@ class DownloadStorage(private val context: Context) {
         fileName: String,
         mimeType: String?,
         safTreeUri: String,
-    ): String {
+    ): FinalizedFile {
         val tree = DocumentFile.fromTreeUri(appContext, Uri.parse(safTreeUri))
             ?: throw IOException("Chosen download folder is unavailable")
         if (!tree.canWrite()) {
@@ -138,7 +167,7 @@ class DownloadStorage(private val context: Context) {
             throw IOException("Copy to chosen folder was incomplete")
         }
         partial.delete()
-        return document.uri.toString()
+        return FinalizedFile(uniqueName, document.uri.toString())
     }
 
     fun deletePartial(downloadId: Long) {

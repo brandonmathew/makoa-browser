@@ -130,17 +130,70 @@ class DownloadEngine(
         totalBytes: Long = -1,
     ) {
         scope.launch {
-            dao.insert(
-                DownloadRecord(
-                    url = url,
-                    kind = kind.name,
-                    fileName = Filenames.sanitize(fileName),
-                    totalBytes = totalBytes,
-                    mimeType = mimeType,
-                    pageTitle = pageTitle,
-                    variantUri = variantUri,
-                ),
-            )
+            enqueueRecord(url, kind, fileName, pageTitle, mimeType,
+                variantUri, totalBytes)
+        }
+    }
+
+    /**
+     * Inserts a download and returns its id. Scraper options:
+     * [exactFileName] keeps the config-rendered name (extension may
+     * still adjust to actual media), [safFolderUri] overrides the
+     * global save folder, [hlsQuality] is a quality-rule id, and
+     * [originKey] ties the record to a scraper config+item for
+     * dedupe/partial-retry.
+     */
+    suspend fun enqueueRecord(
+        url: String,
+        kind: MediaKind,
+        fileName: String,
+        pageTitle: String? = null,
+        mimeType: String? = null,
+        variantUri: String? = null,
+        totalBytes: Long = -1,
+        exactFileName: Boolean = false,
+        safFolderUri: String? = null,
+        hlsQuality: String? = null,
+        originKey: String? = null,
+    ): Long = dao.insert(
+        DownloadRecord(
+            url = url,
+            kind = kind.name,
+            fileName = Filenames.sanitize(fileName),
+            totalBytes = totalBytes,
+            mimeType = mimeType,
+            pageTitle = pageTitle,
+            variantUri = variantUri,
+            exactFileName = exactFileName,
+            safFolderUri = safFolderUri,
+            hlsQuality = hlsQuality,
+            originKey = originKey,
+        ),
+    )
+
+    /** Latest record for a scraper origin key, if any. */
+    suspend fun latestByOrigin(originKey: String): DownloadItem? =
+        dao.latestByOrigin(originKey)?.toItem()
+
+    /**
+     * Waits until [id] reaches a terminal state (or Paused, so a
+     * stopped crawl can unwind; a paused-for-pause download keeps
+     * the caller waiting only while [waitWhilePaused] is true).
+     */
+    suspend fun awaitCompletion(
+        id: Long,
+        waitWhilePaused: () -> Boolean = { true },
+    ): DownloadItem? {
+        while (true) {
+            val record = dao.byId(id) ?: return null
+            val status = DownloadStatus.fromName(record.status)
+            when {
+                status.isTerminal || status == DownloadStatus.FAILED ->
+                    return record.toItem()
+                status == DownloadStatus.PAUSED && !waitWhilePaused() ->
+                    return record.toItem()
+                else -> delay(500)
+            }
         }
     }
 
@@ -334,12 +387,27 @@ class DownloadEngine(
             }
             MediaContentVerification.verify(kind, response.contentType)
             val total = totalFromResponse(response, offset)
-            val fileName = Filenames.derive(
-                url = response.finalUrl,
-                contentDisposition = response.contentDisposition,
-                mimeType = response.contentType ?: record.mimeType,
-                fallbackStem = fallbackStem(kind),
-            )
+            val fileName = if (record.exactFileName) {
+                // Scraper name wins; only the extension adjusts to
+                // the actual media type.
+                val mimeExt = Filenames.extensionForMime(
+                    response.contentType ?: record.mimeType,
+                )
+                if (mimeExt != null) {
+                    Filenames.withExtension(
+                        record.fileName, mimeExt, replace = true,
+                    )
+                } else {
+                    record.fileName
+                }
+            } else {
+                Filenames.derive(
+                    url = response.finalUrl,
+                    contentDisposition = response.contentDisposition,
+                    mimeType = response.contentType ?: record.mimeType,
+                    fallbackStem = fallbackStem(kind),
+                )
+            }
             updateRecord(record.id) {
                 it.copy(
                     fileName = fileName,
@@ -407,7 +475,7 @@ class DownloadEngine(
             throw IOException("This stream is DRM-protected and cannot be downloaded")
         }
         val variant = master.variants.firstOrNull { it.uri == record.variantUri }
-            ?: master.bestVariant()
+            ?: HlsQualitySelection.choose(master.variants, record.hlsQuality)
             ?: throw IOException("No playable variant in HLS playlist")
         val variantUri = variant.uri
         val audioUri = master.audioRenditionFor(variant)?.uri
@@ -483,14 +551,14 @@ class DownloadEngine(
         val mp4Name = Filenames.withExtension(record.fileName, "mp4", replace = true)
         try {
             Remuxer.remuxToMp4(inputs, remuxOutput)
-            val savedUri = storage.finalizeDownload(
+            val saved = storage.finalizeDownload(
                 remuxOutput,
                 mp4Name,
                 "video/mp4",
-                safFolderUri(),
+                record.safFolderUri ?: safFolderUri(),
             )
             storage.deletePartial(record.id)
-            completeRecord(record.id, mp4Name, savedUri, note = null)
+            completeRecord(record.id, saved.fileName, saved.uri, note = null)
         } catch (e: IOException) {
             if (audioPlaylist != null) {
                 // Saving video without its separate audio would be a
@@ -506,17 +574,17 @@ class DownloadEngine(
                 if (isFmp4) "mp4" else "ts",
                 replace = true,
             )
-            val savedUri = storage.finalizeDownload(
+            val saved = storage.finalizeDownload(
                 videoPartial,
                 fallbackName,
                 if (isFmp4) "video/mp4" else "video/mp2t",
-                safFolderUri(),
+                record.safFolderUri ?: safFolderUri(),
             )
             storage.deletePartial(record.id)
             completeRecord(
                 record.id,
-                fallbackName,
-                savedUri,
+                saved.fileName,
+                saved.uri,
                 note = if (isFmp4) {
                     null
                 } else {
@@ -738,14 +806,14 @@ class DownloadEngine(
         updateRecord(record.id) {
             it.copy(status = DownloadStatus.FINALIZING.name)
         }
-        val savedUri = storage.finalizeDownload(
+        val saved = storage.finalizeDownload(
             partial,
             fileName,
             mimeType,
-            safFolderUri(),
+            record.safFolderUri ?: safFolderUri(),
         )
         storage.deletePartial(record.id)
-        completeRecord(record.id, fileName, savedUri, note = null)
+        completeRecord(record.id, saved.fileName, saved.uri, note = null)
     }
 
     private suspend fun completeRecord(
@@ -848,4 +916,35 @@ class DownloadEngine(
         MediaKind.UNKNOWN -> "download"
     }
 
+}
+
+
+/**
+ * HLS variant choice by scraper quality rule. Pure and tested.
+ * Rule ids mirror scraper.HlsQualityRule; unknown/null = highest.
+ */
+object HlsQualitySelection {
+
+    fun choose(variants: List<HlsVariant>, ruleId: String?): HlsVariant? {
+        if (variants.isEmpty()) return null
+        val byQuality = variants.sortedWith(
+            compareByDescending<HlsVariant> {
+                maxOf(it.bandwidth, it.averageBandwidth)
+            }.thenByDescending { it.height },
+        )
+        return when (ruleId) {
+            "lowest" -> byQuality.last()
+            "max_1080" -> capped(byQuality, 1080)
+            "max_720" -> capped(byQuality, 720)
+            "max_480" -> capped(byQuality, 480)
+            else -> byQuality.first()
+        }
+    }
+
+    private fun capped(
+        byQuality: List<HlsVariant>,
+        maxHeight: Int,
+    ): HlsVariant =
+        byQuality.firstOrNull { it.height in 1..maxHeight }
+            ?: byQuality.last()
 }

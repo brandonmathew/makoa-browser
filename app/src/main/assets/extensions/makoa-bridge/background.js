@@ -165,6 +165,27 @@ try {
           }).catch(() => {});
         }
       }).catch(() => {});
+    } else if (message.type === "collect-page") {
+      // Scraper/auto-detect collection: ask the active tab's
+      // content script to gather links/media (real
+      // querySelectorAll). No content script (JS off, about:)
+      // is an honest error, never a fabricated snapshot.
+      try {
+        const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+        if (tabs.length === 0) throw new Error("no-active-tab");
+        await browser.tabs.sendMessage(tabs[0].id, {
+          type: "collect-page",
+          requestId: message.requestId,
+          itemSelector: message.itemSelector || "",
+          mediaSelector: message.mediaSelector || "",
+        });
+      } catch (e) {
+        browser.runtime.sendNativeMessage(NATIVE_APP, {
+          type: "page-snapshot-error",
+          requestId: message.requestId,
+          error: String(e && e.message ? e.message : e),
+        }).catch(() => {});
+      }
     } else if (message.type === "inject-proof") {
       try {
         const tabs = await browser.tabs.query({ active: true, currentWindow: true });

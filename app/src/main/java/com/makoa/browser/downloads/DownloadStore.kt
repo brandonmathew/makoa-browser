@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.room.Update
 import com.makoa.browser.media.MediaKind
 import kotlinx.coroutines.flow.Flow
@@ -39,6 +41,14 @@ data class DownloadRecord(
     val variantUri: String? = null,
     /** Partial-file path inside app-private storage, while resumable. */
     val partialPath: String? = null,
+    /** Scraper: keep [fileName] exactly (extension may adjust). */
+    val exactFileName: Boolean = false,
+    /** Per-download SAF folder override (scraper config folder). */
+    val safFolderUri: String? = null,
+    /** HLS quality rule id (scraper); null = highest. */
+    val hlsQuality: String? = null,
+    /** Scraper origin key "configId:itemId" for dedupe/resume. */
+    val originKey: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
     val completedAtMs: Long = 0,
 ) {
@@ -107,12 +117,18 @@ interface DownloadDao {
     suspend fun delete(id: Long)
 
     @Query(
+        "SELECT * FROM downloads WHERE originKey = :originKey " +
+            "ORDER BY createdAtMs DESC LIMIT 1",
+    )
+    suspend fun latestByOrigin(originKey: String): DownloadRecord?
+
+    @Query(
         "DELETE FROM downloads WHERE status IN ('COMPLETED','FAILED','CANCELED')",
     )
     suspend fun clearFinished()
 }
 
-@Database(entities = [DownloadRecord::class], version = 1, exportSchema = false)
+@Database(entities = [DownloadRecord::class], version = 2, exportSchema = false)
 abstract class DownloadDatabase : RoomDatabase() {
     abstract fun downloadDao(): DownloadDao
 
@@ -120,13 +136,33 @@ abstract class DownloadDatabase : RoomDatabase() {
         @Volatile
         private var instance: DownloadDatabase? = null
 
+        /** Phase 3 scraper columns; existing records keep defaults. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE downloads ADD COLUMN " +
+                        "exactFileName INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE downloads ADD COLUMN safFolderUri TEXT",
+                )
+                db.execSQL(
+                    "ALTER TABLE downloads ADD COLUMN hlsQuality TEXT",
+                )
+                db.execSQL(
+                    "ALTER TABLE downloads ADD COLUMN originKey TEXT",
+                )
+            }
+        }
+
         fun get(context: Context): DownloadDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     DownloadDatabase::class.java,
                     "makoa-downloads.db",
-                ).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2)
+                    .build().also { instance = it }
             }
     }
 }

@@ -89,6 +89,8 @@
     if (message.type === "security-policy") {
       mediaTapToPlay = !!message.mediaTapToPlay;
       enforceTapToPlay();
+    } else if (message.type === "collect-page") {
+      collectPage(message);
     } else if (message.type === "relay-media" && message.payload) {
       // Background webRequest detection for this tab: forward to
       // native from here so attribution is by session, and add
@@ -99,6 +101,70 @@
       sendNative(payload);
     }
   });
+
+  // Scraper/auto-detect collection. Selectors run through the
+  // page's real querySelectorAll; an invalid selector falls back
+  // to all anchors rather than failing the crawl. Caps keep a
+  // hostile/huge page from flooding native messaging.
+  function collectPage(message) {
+    const MAX_LINKS = 2000;
+    let anchors;
+    try {
+      anchors = message.itemSelector
+        ? document.querySelectorAll(message.itemSelector)
+        : document.querySelectorAll("a[href]");
+    } catch (e) {
+      anchors = document.querySelectorAll("a[href]");
+    }
+    const links = [];
+    anchors.forEach((el) => {
+      if (links.length >= MAX_LINKS) return;
+      const href = el.href || el.getAttribute("href");
+      if (!href) return;
+      let absolute;
+      try {
+        absolute = new URL(href, location.href).href;
+      } catch (e) {
+        return;
+      }
+      links.push({
+        url: absolute,
+        text: (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200),
+        rel: el.getAttribute("rel") || "",
+        className: typeof el.className === "string" ? el.className : "",
+        elementId: el.id || "",
+      });
+    });
+    const mediaUrls = [];
+    const selectorMediaUrls = [];
+    const pushTo = (list, value) => {
+      if (!value || list.length >= 500) return;
+      try {
+        const absolute = new URL(value, location.href).href;
+        if (!list.includes(absolute)) list.push(absolute);
+      } catch (e) { /* ignore */ }
+    };
+    const pushMedia = (value) => pushTo(mediaUrls, value);
+    if (message.mediaSelector) {
+      try {
+        document.querySelectorAll(message.mediaSelector).forEach((el) => {
+          pushTo(selectorMediaUrls, el.currentSrc || el.src || el.href ||
+            el.getAttribute("data-src"));
+        });
+      } catch (e) { /* invalid selector: no selector media */ }
+    }
+    document.querySelectorAll("video, audio, img, source, track")
+      .forEach((el) => pushMedia(el.currentSrc || el.src));
+    sendNative({
+      type: "page-snapshot",
+      requestId: message.requestId,
+      url: location.href,
+      title: document.title || "",
+      links: links,
+      mediaUrls: mediaUrls,
+      selectorMediaUrls: selectorMediaUrls,
+    });
+  }
 
   browser.runtime.sendMessage({ type: "policy-request" })
     .then((reply) => {

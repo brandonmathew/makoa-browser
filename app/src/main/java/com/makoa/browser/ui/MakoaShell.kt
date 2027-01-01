@@ -96,6 +96,7 @@ fun MakoaShell(
     onCopyMediaUrl: (com.makoa.browser.media.DetectedMedia) -> Unit = {},
     onOpenMediaUrl: (com.makoa.browser.media.DetectedMedia) -> Unit = {},
     onOpenDownloads: () -> Unit = {},
+    onOpenScraper: () -> Unit = {},
     geckoSession: GeckoSession? = null,
     initialFindVisible: Boolean = false,
     initialMediaVisible: Boolean = false,
@@ -128,7 +129,28 @@ fun MakoaShell(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TorStatusPill(torState)
-                    if (browserState.securityLevel != SecurityLevel.STANDARD) {
+                    if (browserState.scraperStandardOverride &&
+                        browserState.securityLevel != SecurityLevel.STANDARD
+                    ) {
+                        Spacer(Modifier.size(MakoaSpacing.sm))
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                        ) {
+                            Text(
+                                text = "Standard (scraper)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(
+                                    horizontal = MakoaSpacing.sm + MakoaSpacing.xs,
+                                    vertical = MakoaSpacing.xs + 2.dp,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
+                    } else if (
+                        browserState.securityLevel != SecurityLevel.STANDARD
+                    ) {
                         Spacer(Modifier.size(MakoaSpacing.sm))
                         Surface(
                             shape = RoundedCornerShape(50),
@@ -238,6 +260,16 @@ fun MakoaShell(
                                 onClick = {
                                     menuOpen = false
                                     onOpenDownloads()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Scraper") },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null)
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    onOpenScraper()
                                 },
                             )
                             DropdownMenuItem(
