@@ -750,46 +750,6 @@ class MainActivity : ComponentActivity() {
                         onStop = { app.scraperController.stopCrawl() },
                         onOpenBrowser = { screen = Screen.BROWSER },
                         onOpenDownloads = { screen = Screen.DOWNLOADS },
-                        diagnostics = DiagnosticsInfo(
-                            appVersion = "${BuildConfig.VERSION_NAME} " +
-                                "(${BuildConfig.VERSION_CODE})",
-                            torBootstrap = when (val state = torState) {
-                                is com.makoa.browser.tor.TorState.On ->
-                                    "100% · SOCKS ${state.socksPort}"
-                                is com.makoa.browser.tor.TorState
-                                    .Starting ->
-                                    "${state.bootstrapPercent}% " +
-                                        state.summary
-                                is com.makoa.browser.tor.TorState.Error ->
-                                    "error"
-                                com.makoa.browser.tor.TorState.Stopping ->
-                                    "stopping"
-                                com.makoa.browser.tor.TorState.Off -> "off"
-                            },
-                            bridgesState = if (appSettings.bridgesEnabled) {
-                                "on · " +
-                                    appSettings.bridgeTransport.label
-                            } else {
-                                "off"
-                            },
-                            lastCrash = CrashLog
-                                .lastCrashSummary(this@MainActivity)
-                                ?: "none recorded",
-                            logLocation = "Android/data/" +
-                                "com.makoa.browser/files/",
-                            logSize = formatLogBytes(
-                                CrashLog.logBytes(this@MainActivity),
-                            ),
-                            bookmarkCount = bookmarks.size,
-                            scriptCount = userScripts.size,
-                            configCount = scraperConfigs.size,
-                            downloadCount = downloads.size,
-                        ),
-                        onCopyLog = { copyLog() },
-                        onShareLog = { shareLog() },
-                        onClearLogs = {
-                            CrashLog.clearLogs(this@MainActivity)
-                        },
                     )
                     Screen.SCRIPTS -> ScriptManagerScreen(
                         scripts = userScripts,
