@@ -8,8 +8,15 @@ sealed interface TorState {
     data object Stopping : TorState
     data class Error(val message: String) : TorState
 
-    /** Browsing/downloads are allowed only in [On]. Fail closed. */
-    val isReady: Boolean get() = this is On
+    /**
+     * Browsing/downloads are allowed only in [On] on the pinned
+     * SOCKS port. Every consumer hardcodes TorConfig.SOCKS_PORT;
+     * if tor-android ever reports a different port, ready must
+     * stay false rather than silently using whatever foreign
+     * SOCKS listener sits on 9150 (Phase 5 audit).
+     */
+    val isReady: Boolean
+        get() = this is On && socksPort == TorConfig.SOCKS_PORT
 }
 
 /** Parses Tor control-port `status/bootstrap-phase` replies. */

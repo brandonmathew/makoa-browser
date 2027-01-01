@@ -48,15 +48,19 @@ object CrashLog {
      */
     fun write(context: Context, report: String): File? {
         return try {
+            // Redact here too, not only in callers: a future
+            // caller must not be able to write raw URLs to disk.
+            val safe = Redactor.redact(report)
             val dir = logDir(context)
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
             val file = File(dir, "crash-$stamp.txt")
-            file.writeText(report)
+            file.writeText(safe)
 
             val main = File(dir, MAIN_LOG)
-            main.appendText(report)
+            main.appendText(safe)
             main.appendText("\n---\n")
             trimIfNeeded(main)
+            pruneCrashFiles(dir)
             file
         } catch (_: Throwable) {
             null
@@ -79,6 +83,65 @@ object CrashLog {
             trimIfNeeded(main)
         } catch (_: Throwable) {
             // Logging must never crash the caller.
+        }
+    }
+
+    /** Redacted rolling log text for copy/share from Diagnostics. */
+    fun readMainLog(context: Context): String = try {
+        val main = File(logDir(context), MAIN_LOG)
+        if (main.exists()) Redactor.redact(main.readText()) else ""
+    } catch (_: Throwable) {
+        ""
+    }
+
+    /** Total bytes of crash/log files in the log directory. */
+    fun logBytes(context: Context): Long = try {
+        logDir(context).listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".txt") }
+            ?.sumOf { it.length() } ?: 0L
+    } catch (_: Throwable) {
+        0L
+    }
+
+    /**
+     * Most recent crash file name + date, or null. Name/date only:
+     * diagnostics never surfaces report contents in the UI list.
+     */
+    fun lastCrashSummary(context: Context): String? = try {
+        val latest = logDir(context).listFiles()
+            ?.filter { it.isFile && it.name.startsWith("crash-") }
+            ?.maxByOrNull { it.lastModified() }
+        latest?.let {
+            val date = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+                .format(Date(it.lastModified()))
+            "${it.name} · $date"
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Deletes rolling + per-crash logs. Returns files deleted. */
+    fun clearLogs(context: Context): Int = try {
+        logDir(context).listFiles()
+            ?.filter {
+                it.isFile && (it.name == MAIN_LOG ||
+                    it.name.startsWith("crash-"))
+            }
+            ?.count { it.delete() } ?: 0
+    } catch (_: Throwable) {
+        0
+    }
+
+    /** Keep the newest 10 per-crash files; unbounded before. */
+    private fun pruneCrashFiles(dir: File) {
+        try {
+            val crashes = dir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith("crash-") }
+                ?.sortedByDescending { it.lastModified() }
+                ?: return
+            crashes.drop(10).forEach { it.delete() }
+        } catch (_: Throwable) {
+            // Best effort only.
         }
     }
 

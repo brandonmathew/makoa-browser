@@ -51,6 +51,11 @@ class MakoaApp : Application() {
         // Crash handling first, before anything that can fail.
         CrashHandler.install(this)
 
+        // The :crash process only shows the crash screen. Building
+        // engines/DBs there raced the main process (download
+        // worker marking active downloads paused, second pollers).
+        if (isCrashProcess()) return
+
         settingsRepository = SettingsRepository(this)
         bookmarkRepository = BookmarkRepository(
             MakoaDatabase.get(this).bookmarkDao(),
@@ -71,9 +76,13 @@ class MakoaApp : Application() {
         geckoEngine = GeckoEngine(
             context = this,
             isTorReady = {
-                // Fail closed: Tor circuits up AND proxy prefs not known-bad.
+                // Fail closed: Tor circuits up AND proxy prefs
+                // read-back verified. Pending (null) blocks too —
+                // Phase 5 audit found the old != false gate let a
+                // load race ahead of verification on activity
+                // recreate while Tor stayed up.
                 torController.state.value.isReady &&
-                    geckoEngine.state.value.proxyPrefsVerified != false
+                    geckoEngine.state.value.proxyPrefsVerified == true
             },
             onExternalDownload = { url, fileName, mimeType, contentLength ->
                 downloadEngine.enqueue(
@@ -166,5 +175,19 @@ class MakoaApp : Application() {
             }
         }
         userscriptEngine.start()
+    }
+
+    private fun isCrashProcess(): Boolean {
+        val name = if (android.os.Build.VERSION.SDK_INT >= 28) {
+            getProcessName()
+        } else {
+            val pid = android.os.Process.myPid()
+            val manager = getSystemService(
+                android.app.ActivityManager::class.java,
+            )
+            manager?.runningAppProcesses
+                ?.firstOrNull { it.pid == pid }?.processName
+        }
+        return name?.endsWith(":crash") == true
     }
 }

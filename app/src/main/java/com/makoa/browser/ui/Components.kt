@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.makoa.browser.tor.TorState
@@ -93,13 +94,23 @@ fun SectionTitle(text: String) {
 
 @Composable
 fun TorStatusPill(torState: TorState) {
+    // Dot colors are theme-aware (Phase 5 contrast pass): light
+    // variants fall below 3:1 on dark surfaceVariant. Luminance of
+    // the active scheme decides, so screenshot tests that force
+    // light/dark render the matching variant.
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val (label, color) = when (torState) {
-        is TorState.On -> "Tor connected" to MakoaColors.Success
-        is TorState.Starting -> "Tor connecting ${torState.bootstrapPercent}%" to
-            MakoaColors.Warning
-        is TorState.Error -> "Tor error" to MakoaColors.Danger
-        TorState.Stopping -> "Tor stopping" to MakoaColors.Warning
-        TorState.Off -> "Tor off" to MakoaColors.Slate
+        is TorState.On -> "Tor connected" to
+            if (dark) MakoaColors.SuccessDark else MakoaColors.Success
+        is TorState.Starting ->
+            "Tor connecting ${torState.bootstrapPercent}%" to
+                if (dark) MakoaColors.WarningDark else MakoaColors.Warning
+        is TorState.Error -> "Tor error" to
+            if (dark) MakoaColors.DangerDark else MakoaColors.Danger
+        TorState.Stopping -> "Tor stopping" to
+            if (dark) MakoaColors.WarningDark else MakoaColors.Warning
+        TorState.Off -> "Tor off" to
+            if (dark) MakoaColors.SlateDark else MakoaColors.Slate
     }
     Surface(
         shape = RoundedCornerShape(50),

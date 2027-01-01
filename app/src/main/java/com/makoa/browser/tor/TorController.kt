@@ -52,6 +52,11 @@ class TorController(context: Context) {
     private var service: TorService? = null
     private var bound = false
     private var bootstrapJob: Job? = null
+    // Generation guard (Phase 5 audit): stop() during async
+    // bridge prep or the restart settle delay must not be
+    // followed by a start() firing anyway.
+    private var generation = 0
+    private var restartJob: Job? = null
     private var receiverRegistered = false
     private var ptController: IPtProxy.Controller? = null
     private val startedTransports = mutableSetOf<String>()
@@ -94,15 +99,19 @@ class TorController(context: Context) {
     fun start(settings: AppSettings = AppSettings()) {
         if (_state.value is TorState.Starting || _state.value is TorState.On) return
         _state.value = TorState.Starting()
+        val gen = ++generation
         scope.launch {
             val bridges = withContext(Dispatchers.IO) {
                 runCatching { prepareBridges(settings) }
             }.getOrElse { error ->
-                _state.value = TorState.Error(
-                    error.message ?: "Bridge setup failed",
-                )
+                if (gen == generation) {
+                    _state.value = TorState.Error(
+                        error.message ?: "Bridge setup failed",
+                    )
+                }
                 return@launch
             }
+            if (gen != generation) return@launch // stopped meanwhile
             startTorService(bridges)
         }
     }
@@ -111,10 +120,13 @@ class TorController(context: Context) {
     fun restart(settings: AppSettings) {
         stop()
         // TorService shutdown is async; brief settle before restart
-        // so the new torrc is the one read at startup.
-        scope.launch {
+        // so the new torrc is the one read at startup. Cancellable:
+        // a stop() during the settle wins (Phase 5 audit).
+        val gen = generation
+        restartJob?.cancel()
+        restartJob = scope.launch {
             delay(750)
-            start(settings)
+            if (gen == generation) start(settings)
         }
     }
 
@@ -232,6 +244,8 @@ class TorController(context: Context) {
     }
 
     fun stop() {
+        generation++
+        restartJob?.cancel()
         _state.value = TorState.Stopping
         bootstrapJob?.cancel()
         if (bound) {
@@ -250,19 +264,33 @@ class TorController(context: Context) {
      * cookies/storage/tabs; NEWNYM alone does not unlink a session.
      */
     suspend fun newIdentity(): Boolean {
-        val control = service?.torControlConnection ?: return false
-        return withContext(Dispatchers.IO) {
+        val control = service?.torControlConnection
+        val ok = control != null && withContext(Dispatchers.IO) {
             runCatching { control.signal("NEWNYM") }.isSuccess
         }
+        if (!ok) {
+            // Fail closed and loud (Phase 5 audit): silently
+            // continuing on old circuits after a clear implies
+            // unlinking that did not happen.
+            _state.value = TorState.Error(
+                "New identity failed; circuits were not rotated. " +
+                    "Restart Tor before browsing.",
+            )
+        }
+        return ok
     }
 
     private fun onTorOn() {
         bootstrapJob?.cancel()
         val port = runCatching { service?.socksPort ?: -1 }.getOrDefault(-1)
-        _state.value = if (port > 0) {
-            TorState.On(port)
-        } else {
-            TorState.Error("Tor is on but SOCKS port is unknown")
+        _state.value = when {
+            port == TorConfig.SOCKS_PORT -> TorState.On(port)
+            port > 0 -> TorState.Error(
+                "Tor SOCKS port $port does not match the pinned " +
+                    "port ${TorConfig.SOCKS_PORT}; browsing stays " +
+                    "blocked",
+            )
+            else -> TorState.Error("Tor is on but SOCKS port is unknown")
         }
     }
 
@@ -271,7 +299,11 @@ class TorController(context: Context) {
         bootstrapJob = scope.launch {
             while (isActive) {
                 val current = _state.value
-                if (current is TorState.On || current is TorState.Off) break
+                if (current is TorState.On || current is TorState.Off ||
+                    current is TorState.Error
+                ) {
+                    break
+                }
                 val info = withContext(Dispatchers.IO) {
                     runCatching { service?.getInfo("status/bootstrap-phase") }
                         .getOrNull()

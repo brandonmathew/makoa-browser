@@ -74,6 +74,7 @@ fun ScriptEditorScreen(
     onBack: () -> Unit,
     onSave: (String) -> Unit,
     initialFindVisible: Boolean = false,
+    initialDiscardVisible: Boolean = false,
 ) {
     var field by remember(initialSource) {
         mutableStateOf(TextFieldValue(initialSource))
@@ -83,7 +84,9 @@ fun ScriptEditorScreen(
     }
     var findText by remember { mutableStateOf("") }
     var replaceText by remember { mutableStateOf("") }
-    var discardVisible by remember { mutableStateOf(false) }
+    var discardVisible by remember(initialDiscardVisible) {
+        mutableStateOf(initialDiscardVisible)
+    }
 
     val source = field.text
     val dirty = source != initialSource

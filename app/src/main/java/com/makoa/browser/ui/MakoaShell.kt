@@ -105,15 +105,17 @@ fun MakoaShell(
         .ScriptMenuCommand) -> Unit = {},
     geckoSession: GeckoSession? = null,
     initialFindVisible: Boolean = false,
+    initialFindText: String = "",
+    initialMenuOpen: Boolean = false,
     initialMediaVisible: Boolean = false,
     initialNewIdentityVisible: Boolean = false,
 ) {
     val tab = browserState.activeTab
-    var menuOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember(initialMenuOpen) { mutableStateOf(initialMenuOpen) }
     var findVisible by remember(initialFindVisible) {
         mutableStateOf(initialFindVisible)
     }
-    var findText by remember { mutableStateOf("") }
+    var findText by remember(initialFindText) { mutableStateOf(initialFindText) }
     var mediaVisible by remember(initialMediaVisible) {
         mutableStateOf(initialMediaVisible)
     }

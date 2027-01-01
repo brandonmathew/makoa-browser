@@ -263,7 +263,16 @@ class GeckoEngine(
 
     fun loadInTab(tabId: Long, url: String) {
         val session = sessions[tabId] ?: openSessionFor(tabId)
-        if (!isTorReady() && !url.startsWith("about:")) {
+        if (!isLoadableScheme(url)) {
+            updateTab(tabId) {
+                it.copy(
+                    lastError = "Blocked: only http/https pages load " +
+                        "in Makoa (no external-app handoff)",
+                )
+            }
+            return
+        }
+        if (!isTorReady() && url != "about:blank") {
             updateTab(tabId) {
                 it.copy(lastError = "Blocked: Tor is not connected yet")
             }
@@ -279,9 +288,20 @@ class GeckoEngine(
         session.loadUri(url)
     }
 
-    fun goBack() = activeSession?.goBack() ?: Unit
-    fun goForward() = activeSession?.goForward() ?: Unit
-    fun reload() = activeSession?.reload() ?: Unit
+    // Reload/history navigation is gated too: whether Gecko
+    // fires onLoadRequest for it is device-unproven, so do not
+    // rely on the delegate alone (Phase 5 audit).
+    fun goBack() {
+        if (isTorReady()) activeSession?.goBack()
+    }
+
+    fun goForward() {
+        if (isTorReady()) activeSession?.goForward()
+    }
+
+    fun reload() {
+        if (isTorReady()) activeSession?.reload()
+    }
     fun stop() = activeSession?.stop() ?: Unit
 
     fun setDesktopMode(enabled: Boolean) {
@@ -298,7 +318,7 @@ class GeckoEngine(
             GeckoSessionSettings.VIEWPORT_MODE_MOBILE
         }
         updateTab(tab.id) { it.copy(desktopMode = enabled) }
-        if (tab.url != "about:blank") session.reload()
+        if (tab.url != "about:blank" && isTorReady()) session.reload()
     }
 
     // --- Find in page -----------------------------------------------
@@ -572,7 +592,11 @@ class GeckoEngine(
             {
                 GeckoPreferenceController.getGeckoPrefs(keys).accept(
                     { readBack ->
-                        val ok = readBack != null && readBack.all { pref ->
+                        // Size check: an empty/partial readback
+                        // must not vacuously verify (Phase 5 audit).
+                        val ok = readBack != null &&
+                            readBack.size == keys.size &&
+                            readBack.all { pref ->
                             pref.getValue()?.toString() == prefs[pref.pref]?.toString()
                         }
                         onVerified(ok)
@@ -792,10 +816,18 @@ class GeckoEngine(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest,
             ): GeckoResult<AllowOrDeny> {
-                val allowed = isTorReady() || request.uri.startsWith("about:")
+                val allowed = isLoadableScheme(request.uri) &&
+                    (isTorReady() || request.uri == "about:blank")
                 if (!allowed) {
                     updateTab(tabId) {
-                        it.copy(lastError = "Blocked load until Tor is connected")
+                        it.copy(
+                            lastError = if (isLoadableScheme(request.uri)) {
+                                "Blocked load until Tor is connected"
+                            } else {
+                                "Blocked: only http/https pages load " +
+                                    "in Makoa"
+                            },
+                        )
                     }
                 }
                 return if (allowed) GeckoResult.allow() else GeckoResult.deny()
@@ -805,7 +837,9 @@ class GeckoEngine(
                 session: GeckoSession,
                 uri: String,
             ): GeckoResult<GeckoSession>? {
-                if (!isTorReady()) return null // deny: fail closed
+                if (!isTorReady() || !isLoadableScheme(uri)) {
+                    return null // deny: fail closed
+                }
                 // Window-open becomes a new Makoa tab.
                 _state.update {
                     it.copy(tabsState = it.tabsState.newTab(uri))
@@ -890,6 +924,20 @@ class GeckoEngine(
         }
 
     companion object {
+        /**
+         * Only web pages load in Makoa. tel:/mailto:/intent:/file:
+         * and friends must never reach Gecko's external-handler
+         * behavior, which could hand a URL/number to another app
+         * directly, bypassing Tor (Phase 5 audit). about:blank is
+         * the only about: page allowed; about:config stays off.
+         */
+        fun isLoadableScheme(url: String): Boolean {
+            val lower = url.trim().lowercase()
+            return lower.startsWith("http://") ||
+                lower.startsWith("https://") ||
+                lower == "about:blank"
+        }
+
         const val EXTENSION_URI = "resource://android/assets/extensions/makoa-bridge/"
         const val EXTENSION_ID = "makoa-bridge@makoa.browser"
         const val NATIVE_APP = "makoa"

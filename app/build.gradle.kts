@@ -21,12 +21,12 @@ android {
         applicationId = "com.makoa.browser"
         // GeckoView floor.
         minSdk = 26
-        // Target stays 36 for Phase 0: compileSdk 37 is forced by the
+        // Target stays 36 deliberately (Phase 5 decision point): compileSdk 37 is forced by the
         // libraries, but opting into Android 17 target behavior
         // (e.g. ACCESS_LOCAL_NETWORK) is a separate, deliberate step.
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.5.0-phase4"
+        versionCode = 6
+        versionName = "1.0.0"
 
         // S25 is arm64-v8a; single-ABI keeps the Gecko+Tor+IPtProxy
         // APK size sane. Other ABIs are a later, explicit decision.
@@ -37,7 +37,7 @@ android {
 
     buildTypes {
         debug {
-            // Phase 0 only: CI debug signing. A stable release keystore
+            // CI debug signing only. A stable release keystore
             // (GitHub secret + owner backup) is still an open decision;
             // no keystore or secret is committed to this repo.
             isMinifyEnabled = false

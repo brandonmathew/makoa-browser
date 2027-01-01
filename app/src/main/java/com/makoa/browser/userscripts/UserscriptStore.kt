@@ -33,9 +33,14 @@ data class InstalledScript(
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
 ) {
-    /** Stored source no longer matches its pinned hash. */
-    val hashMismatch: Boolean
-        get() = ScriptHash.sha256Hex(source) != sourceSha256
+    /**
+     * Stored source no longer matches its pinned hash. Lazy:
+     * hashed once per instance, not on every state emission
+     * (Phase 5 perf audit).
+     */
+    val hashMismatch: Boolean by lazy {
+        ScriptHash.sha256Hex(source) != sourceSha256
+    }
 }
 
 @Entity(tableName = "userscripts")

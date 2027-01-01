@@ -39,6 +39,33 @@ import com.makoa.browser.tor.BridgeTransport
 import com.makoa.browser.tor.TorState
 import com.makoa.browser.ui.theme.MakoaSpacing
 
+/**
+ * Pinned component versions shown in Diagnostics. Keep in sync with
+ * gradle/libs.versions.toml and the bridge extension manifest;
+ * docs/RELEASE.md has the update procedure. No silent engine
+ * updates: versions change only with a new APK.
+ */
+object ComponentVersions {
+    const val GECKOVIEW = "162.0.20261218144139"
+    const val TOR_ANDROID = "0.4.9.18.1"
+    const val IPTPROXY = "5.11.0"
+    const val BRIDGE_EXTENSION = "0.5.0"
+}
+
+/** Diagnostics snapshot assembled by MainActivity (no URLs/secrets). */
+data class DiagnosticsInfo(
+    val appVersion: String = "1.0.0 (6)",
+    val torBootstrap: String = "—",
+    val bridgesState: String = "off",
+    val lastCrash: String = "none recorded",
+    val logLocation: String = "Android/data/com.makoa.browser/files/",
+    val logSize: String = "0 KB",
+    val bookmarkCount: Int = 0,
+    val scriptCount: Int = 0,
+    val configCount: Int = 0,
+    val downloadCount: Int = 0,
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -54,7 +81,12 @@ fun SettingsScreen(
     downloadFolderLabel: String = "App downloads folder",
     onChooseDownloadFolder: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
+    diagnostics: DiagnosticsInfo = DiagnosticsInfo(),
+    onCopyLog: () -> Unit = {},
+    onShareLog: () -> Unit = {},
+    onClearLogs: () -> Unit = {},
 ) {
+    var clearLogsVisible by remember { mutableStateOf(false) }
     var bridgesEnabled by remember(settings.bridgesEnabled) {
         mutableStateOf(settings.bridgesEnabled)
     }
@@ -270,6 +302,20 @@ fun SettingsScreen(
             ),
         ) {
             Column(modifier = Modifier.padding(MakoaSpacing.md)) {
+                DiagnosticRow("App version", diagnostics.appVersion)
+                DiagnosticRow("GeckoView", ComponentVersions.GECKOVIEW)
+                DiagnosticRow("tor-android", ComponentVersions.TOR_ANDROID)
+                DiagnosticRow("IPtProxy", ComponentVersions.IPTPROXY)
+                DiagnosticRow(
+                    "Bridge extension",
+                    if (browserState.extensionReady) {
+                        "installed ${ComponentVersions.BRIDGE_EXTENSION}"
+                    } else {
+                        "not ready"
+                    },
+                )
+                DiagnosticRow("Tor bootstrap", diagnostics.torBootstrap)
+                DiagnosticRow("Bridges", diagnostics.bridgesState)
                 DiagnosticRow(
                     "Proxy prefs verified",
                     when (browserState.proxyPrefsVerified) {
@@ -277,10 +323,6 @@ fun SettingsScreen(
                         false -> "NO — browsing blocked"
                         null -> "checking…"
                     },
-                )
-                DiagnosticRow(
-                    "Bridge extension",
-                    if (browserState.extensionReady) "installed" else "not ready",
                 )
                 DiagnosticRow(
                     "Content-script pages",
@@ -294,13 +336,50 @@ fun SettingsScreen(
                     "Open tabs",
                     browserState.tabsState.tabs.size.toString(),
                 )
+                DiagnosticRow(
+                    "Bookmarks / scripts",
+                    "${diagnostics.bookmarkCount} / " +
+                        diagnostics.scriptCount,
+                )
+                DiagnosticRow(
+                    "Site configs / downloads",
+                    "${diagnostics.configCount} / " +
+                        diagnostics.downloadCount,
+                )
+                DiagnosticRow("Last crash", diagnostics.lastCrash)
+                DiagnosticRow("Log location", diagnostics.logLocation)
+                DiagnosticRow("Log size", diagnostics.logSize)
                 if (browserState.lastError != null) {
                     DiagnosticRow("Last error", browserState.lastError)
                 }
                 Spacer(Modifier.height(MakoaSpacing.sm))
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = onCopyLog,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Copy log", maxLines = 1)
+                    }
+                    Spacer(Modifier.size(MakoaSpacing.sm))
+                    OutlinedButton(
+                        onClick = onShareLog,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Share log", maxLines = 1)
+                    }
+                    Spacer(Modifier.size(MakoaSpacing.sm))
+                    OutlinedButton(
+                        onClick = { clearLogsVisible = true },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Clear logs", maxLines = 1)
+                    }
+                }
+                Spacer(Modifier.height(MakoaSpacing.sm))
                 OutlinedButton(
                     onClick = onUserscriptProof,
-                    enabled = torState is TorState.On && browserState.extensionReady,
+                    enabled = torState is TorState.On &&
+                        browserState.extensionReady,
                 ) {
                     Text("Run script injection proof", maxLines = 1)
                 }
@@ -308,12 +387,63 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(MakoaSpacing.md))
         Text(
-            text = "Crash logs are redacted (no URLs or onion " +
-                "addresses) and stored in the app's external files " +
-                "directory. Phase 2 media — userscripts and " +
-                "the scraper are later phases.",
+            text = "Crash and error logs are redacted (no URLs, " +
+                "onion addresses, script contents, or site " +
+                "configs) and stored in the app's external files " +
+                "directory. Copy/share sends only that redacted " +
+                "text, and only when you tap it.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Spacer(Modifier.height(MakoaSpacing.lg))
+        SectionTitle("About and updates")
+        Text(
+            text = "Makoa Browser ${diagnostics.appVersion}. " +
+                "Engine and Tor versions are pinned in this APK " +
+                "and never update silently: updating means " +
+                "installing a newer APK, which keeps bookmarks, " +
+                "scripts, and site configs when it is signed with " +
+                "the same key. There is no in-app update check — " +
+                "nothing phones home.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(MakoaSpacing.sm))
+        Text(
+            text = "Makoa cannot blend into the Tor Browser " +
+                "crowd: a custom browser, userscripts, and " +
+                "scraper automation are more fingerprintable " +
+                "than stock Tor Browser. That trade is deliberate.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    if (clearLogsVisible) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { clearLogsVisible = false },
+            title = { Text("Clear logs?") },
+            text = {
+                Text(
+                    "The redacted crash/error logs in the app's " +
+                        "external files directory will be deleted. " +
+                        "Bookmarks, scripts, and configs are kept.",
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        clearLogsVisible = false
+                        onClearLogs()
+                    },
+                ) { Text("Clear logs") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { clearLogsVisible = false },
+                ) { Text("Cancel") }
+            },
         )
     }
 }
@@ -331,8 +461,7 @@ private fun DiagnosticRow(label: String, value: String) {
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.4f),
         )
     }
     Spacer(Modifier.height(MakoaSpacing.xs))

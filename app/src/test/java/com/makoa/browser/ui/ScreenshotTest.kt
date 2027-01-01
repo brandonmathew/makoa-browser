@@ -145,6 +145,10 @@ class ScreenshotTest {
         initialFindVisible: Boolean = false,
         initialMediaVisible: Boolean = false,
         initialNewIdentityVisible: Boolean = false,
+        initialMenuOpen: Boolean = false,
+        initialFindText: String = "",
+        scriptMenuCommands: List<com.makoa.browser.userscripts
+            .ScriptMenuCommand> = emptyList(),
     ) {
         MakoaShell(
             torState = torState,
@@ -173,6 +177,9 @@ class ScreenshotTest {
             initialFindVisible = initialFindVisible,
             initialMediaVisible = initialMediaVisible,
             initialNewIdentityVisible = initialNewIdentityVisible,
+            initialMenuOpen = initialMenuOpen,
+            initialFindText = initialFindText,
+            scriptMenuCommands = scriptMenuCommands,
         )
     }
 
@@ -723,6 +730,7 @@ class ScreenshotTest {
         configs: List<SiteConfig>,
         progress: CrawlProgress = CrawlProgress(),
         torState: TorState = TorState.On(9150),
+        deleteTarget: SiteConfig? = null,
     ) {
         ScraperHomeScreen(
             configs = configs,
@@ -749,6 +757,7 @@ class ScreenshotTest {
             onRun = { _, _ -> },
             onDiscardResume = {},
             onOpenProgress = {},
+            initialDeleteTarget = deleteTarget,
         )
     }
 
@@ -1025,6 +1034,7 @@ class ScreenshotTest {
         scripts: List<InstalledScript>,
         torReady: Boolean = true,
         urlDialog: Boolean = false,
+        deleteTarget: InstalledScript? = null,
     ) {
         ScriptManagerScreen(
             scripts = scripts,
@@ -1039,6 +1049,7 @@ class ScreenshotTest {
             onDelete = {},
             onCheckUpdate = {},
             initialUrlDialogVisible = urlDialog,
+            initialDeleteTarget = deleteTarget,
         )
     }
 
@@ -1280,6 +1291,189 @@ class ScreenshotTest {
                     userscriptStandardOverride = true,
                 ),
                 addressText = "example.com/video/382985",
+            )
+        }
+
+    // --- Phase 5 matrix sweep additions ---
+
+    @Test
+    fun shellMenuLight() = capture("shell_menu_light", false, 1.0f) {
+        shell(
+            TorState.On(9150),
+            browserState(),
+            addressText = "duckduckgo.com",
+            initialMenuOpen = true,
+            scriptMenuCommands = listOf(
+                com.makoa.browser.userscripts.ScriptMenuCommand(
+                    scriptId = 1,
+                    scriptName = "Example Enhancer",
+                    commandId = "cmd-1",
+                    label = "Show saved progress",
+                    tabId = 1,
+                    pageUrl = "https://example.com/video/382985",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun shellMenuDarkFont13() =
+        capture("shell_menu_dark_font13", true, 1.3f) {
+            shell(
+                TorState.On(9150),
+                browserState(),
+                addressText = "duckduckgo.com",
+                initialMenuOpen = true,
+            )
+        }
+
+    @Test
+    fun shellLoadingLight() = capture("shell_loading_light", false, 1.0f) {
+        shell(
+            TorState.On(9150),
+            browserState(
+                tab = mediaTab.copy(progress = 45, detectedMedia = emptyList()),
+            ),
+            addressText = "example.com/video/382985",
+        )
+    }
+
+    @Test
+    fun shellPageErrorLight() =
+        capture("shell_page_error_light", false, 1.0f) {
+            shell(
+                TorState.On(9150),
+                browserState(
+                    tab = mediaTab.copy(
+                        progress = 100,
+                        detectedMedia = emptyList(),
+                        lastError = "Page failed to load (code 2152398868)",
+                    ),
+                ),
+                addressText = "example.com/video/382985",
+            )
+        }
+
+    @Test
+    fun shellFindNoMatchesDark() =
+        capture("shell_find_no_matches_dark", true, 1.0f) {
+            shell(
+                TorState.On(9150),
+                browserState(
+                    tab = mediaTab.copy(
+                        findFound = false,
+                        findCurrent = 0,
+                        findTotal = 0,
+                    ),
+                ),
+                addressText = "duckduckgo.com",
+                initialFindVisible = true,
+                initialFindText = "zebra",
+            )
+        }
+
+    @Test
+    fun shellMediaEmptyLight() =
+        capture("shell_media_empty_light", false, 1.0f) {
+            shell(
+                TorState.On(9150),
+                browserState(
+                    tab = mediaTab.copy(detectedMedia = emptyList()),
+                ),
+                addressText = "duckduckgo.com",
+                initialMediaVisible = true,
+            )
+        }
+
+    @Test
+    fun settingsSafestDark() = capture("settings_safest_dark", true, 1.0f) {
+        settings(
+            AppSettings(securityLevel = SecurityLevel.SAFEST),
+            level = SecurityLevel.SAFEST,
+        )
+    }
+
+    @Test
+    fun settingsDiagnosticsDarkFont13() = capture(
+        "settings_diagnostics_dark_font13", true, 1.3f,
+        scrollToText = "Copy log",
+    ) {
+        settings()
+    }
+
+    @Test
+    fun settingsAboutLight() = capture(
+        "settings_about_light", false, 1.0f,
+        scrollToText = "cannot blend",
+    ) {
+        settings()
+    }
+
+    @Test
+    fun crawlStoppedLight() =
+        capture("scraper_crawl_stopped_light", false, 1.0f) {
+            crawlScreen(CrawlPhase.STOPPED)
+        }
+
+    @Test
+    fun dryRunLoadingDark() =
+        capture("scraper_dryrun_loading_dark", true, 1.0f) {
+            DryRunLoadingScreen(onBack = {})
+        }
+
+    @Test
+    fun scraperErrorDark() =
+        capture("scraper_error_dark", true, 1.0f) {
+            ScraperErrorScreen(
+                title = "Dry run",
+                message = "Listing page could not be loaded over Tor. " +
+                    "Check the listing template and try again.",
+                onBack = {},
+            )
+        }
+
+    @Test
+    fun scraperDeleteDialogLight() =
+        capture("scraper_delete_dialog_light", false, 1.0f) {
+            scraperHome(
+                listOf(sampleConfig),
+                deleteTarget = sampleConfig,
+            )
+        }
+
+    @Test
+    fun scriptDeleteDialogDark() =
+        capture("script_delete_dialog_dark", true, 1.0f) {
+            scriptManager(
+                listOf(sampleScript()),
+                deleteTarget = sampleScript(),
+            )
+        }
+
+    @Test
+    fun scriptEditorDiscardDialogLight() =
+        capture("script_editor_discard_light", false, 1.0f) {
+            ScriptEditorScreen(
+                initialSource = sampleScriptSource,
+                isNew = false,
+                onBack = {},
+                onSave = {},
+                initialDiscardVisible = true,
+            )
+        }
+
+    @Test
+    fun bookmarksEmptyLightFont13() =
+        capture("bookmarks_empty_light_font13", false, 1.3f) {
+            BookmarksScreen(
+                bookmarks = emptyList(),
+                currentTitle = "",
+                currentUrl = "about:blank",
+                canBookmarkCurrent = false,
+                onBack = {},
+                onOpen = {},
+                onDelete = {},
+                onAddCurrent = {},
             )
         }
 }

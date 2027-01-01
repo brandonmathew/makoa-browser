@@ -24,7 +24,7 @@ object MakoaColors {
     val Ocean900 = Color(0xFF0B2A3C)
     val Ocean700 = Color(0xFF0E3A52)
     val Ocean500 = Color(0xFF14607F)
-    val Cyan500 = Color(0xFF1499B5)
+    val Cyan500 = Color(0xFF0F7E97) // darkened Phase 5: white text 4.7:1 (was 3.4:1)
     val Cyan300 = Color(0xFF39C2D7)
     val Foam = Color(0xFFE8F4F8)
     val Ink = Color(0xFF10222C)
@@ -35,6 +35,12 @@ object MakoaColors {
     val Danger = Color(0xFFB3261E)
     val Success = Color(0xFF1E7D46)
     val Warning = Color(0xFF9A6B00)
+    // Dark-surface variants (Phase 5 contrast pass): the light
+    // variants fall below 3:1 on dark surfaceVariant.
+    val DangerDark = Color(0xFFF2B8B5)
+    val SuccessDark = Color(0xFF7FD6A4)
+    val WarningDark = Color(0xFFFFCC80)
+    val SlateDark = Color(0xFFA9C3D1)
 }
 
 private val LightScheme = lightColorScheme(

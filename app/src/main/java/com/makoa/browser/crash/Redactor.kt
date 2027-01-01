@@ -17,12 +17,31 @@ object Redactor {
     private val emailRegex = Regex("""(?i)\b[^\s@]+@[^\s@]+\.[^\s@]+\b""")
     // Long base64/hex-looking tokens (cookies, auth material, keys).
     private val tokenRegex = Regex("""(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{40,}={0,2}\b""")
+    // Bare host/path and IP:port/path without a scheme (Phase 5).
+    private val bareHostPathRegex = Regex(
+        """(?i)\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|onion|info|xyz|site|top|dev|app|me|co|uk|de|ru|cn)(?::\d+)?/[^\s"'<>)\]]*""",
+    )
+    private val ipPortRegex = Regex(
+        """\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:/[^\s"'<>)\]]*)?""",
+    )
+    // user:pass@host credentials without a scheme.
+    private val credentialRegex = Regex(
+        """(?i)\b[^\s:@/]+:[^\s@/]+@[^\s/]+""",
+    )
+    // Bridge-line shape: transport + address + fingerprint/cert.
+    private val bridgeLineRegex = Regex(
+        """(?i)\b(?:obfs4|snowflake|webtunnel|meek_lite|dnstt)\s+\S+.*""",
+    )
 
     fun redact(text: String): String {
         var out = text
         out = urlRegex.replace(out, "[url]")
         out = onionRegex.replace(out, "[onion]")
         out = wwwRegex.replace(out, "[url]")
+        out = bridgeLineRegex.replace(out, "[bridge line]")
+        out = credentialRegex.replace(out, "[credentials]")
+        out = bareHostPathRegex.replace(out, "[url]")
+        out = ipPortRegex.replace(out, "[address]")
         out = emailRegex.replace(out, "[email]")
         out = tokenRegex.replace(out) { match ->
             // Keep fully-qualified class names readable: they contain

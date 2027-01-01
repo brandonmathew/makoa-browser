@@ -77,16 +77,23 @@ class TorHttpClient(
         maxRedirects: Int = 5,
     ): Response {
         var current = url
+        var currentHeaders = headers
         var redirects = 0
         while (true) {
-            val response = getOnce(current, headers, rangeStart, rangeEnd)
+            val response = getOnce(
+                current, currentHeaders, rangeStart, rangeEnd,
+            )
             val location = response.header("location")
             if (response.status in REDIRECT_STATUSES && location != null) {
                 response.close()
                 if (++redirects > maxRedirects) {
                     throw IOException("Too many redirects")
                 }
-                current = URI(current).resolve(location).toString()
+                val next = URI(current).resolve(location).toString()
+                currentHeaders = redirectHeaders(
+                    current, next, currentHeaders,
+                )
+                current = next
                 continue
             }
             return response
@@ -112,10 +119,11 @@ class TorHttpClient(
         }
         var current = url
         var currentBody = body
+        var currentHeaders = headers
         var redirects = 0
         while (true) {
             val response = requestOnce(
-                currentMethod, current, headers, currentBody,
+                currentMethod, current, currentHeaders, currentBody,
             )
             val location = response.header("location")
             if (response.status in REDIRECT_STATUSES &&
@@ -131,11 +139,47 @@ class TorHttpClient(
                     currentMethod = "GET"
                     currentBody = null
                 }
-                current = URI(current).resolve(location).toString()
+                val next = URI(current).resolve(location).toString()
+                currentHeaders = redirectHeaders(
+                    current, next, currentHeaders,
+                )
+                current = next
                 continue
             }
             return response
         }
+    }
+
+    /**
+     * Credential headers never cross an origin boundary or an
+     * https->http downgrade on redirect (Phase 5 audit). Still
+     * via Tor either way; this is a trust-boundary leak, not an
+     * IP leak. GM @connect authorization of redirect targets
+     * remains a documented limitation (docs/LEAK_AUDIT.md).
+     */
+    internal fun redirectHeaders(
+        from: String,
+        to: String,
+        headers: Map<String, String>,
+    ): Map<String, String> {
+        val a = runCatching { URI(from) }.getOrNull()
+        val b = runCatching { URI(to) }.getOrNull()
+        val sameOrigin = a != null && b != null &&
+            a.scheme.equals(b.scheme, ignoreCase = true) &&
+            a.host.equals(b.host, ignoreCase = true) &&
+            effectivePort(a) == effectivePort(b)
+        if (sameOrigin) return headers
+        return headers.filterKeys { key ->
+            !key.equals("Authorization", ignoreCase = true) &&
+                !key.equals("Cookie", ignoreCase = true) &&
+                !key.equals("Proxy-Authorization", ignoreCase = true)
+        }
+    }
+
+    private fun effectivePort(uri: URI): Int = when {
+        uri.port > 0 -> uri.port
+        uri.scheme.equals("https", ignoreCase = true) -> 443
+        else -> 80
     }
 
     /** GET and read the whole body, capped at [maxBytes]. */

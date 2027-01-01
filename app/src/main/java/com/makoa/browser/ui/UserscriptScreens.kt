@@ -108,12 +108,15 @@ fun ScriptManagerScreen(
     onDelete: (InstalledScript) -> Unit,
     onCheckUpdate: (InstalledScript) -> Unit,
     initialUrlDialogVisible: Boolean = false,
+    initialDeleteTarget: InstalledScript? = null,
 ) {
     var urlDialogVisible by remember(initialUrlDialogVisible) {
         mutableStateOf(initialUrlDialogVisible)
     }
     var installUrl by remember { mutableStateOf("") }
-    var deleteTarget by remember { mutableStateOf<InstalledScript?>(null) }
+    var deleteTarget by remember(initialDeleteTarget) {
+        mutableStateOf(initialDeleteTarget)
+    }
 
     MakoaScreen(title = "Userscripts", onBack = onBack) {
         Text(

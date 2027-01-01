@@ -13,7 +13,11 @@ import androidx.room.RoomDatabase
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Bookmarks — the only browsing-adjacent data that persists.
+ * Bookmarks persist by design. Other feature records also
+ * persist on-device (download list, scraper configs/resume,
+ * scripts/storage/console, bridge lines) — see
+ * docs/LEAK_AUDIT.md retention table. Browsing history and
+ * tabs never persist.
  * There is deliberately no history entity/table anywhere in this
  * database (spec: no history, bookmarks allowed).
  */

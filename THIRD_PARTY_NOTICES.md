@@ -35,26 +35,23 @@ so the GPL-3.0 obligation below is attached to the right code:
 | IPtProxy wrapper (`tladesignz/IPtProxy`) | Kotlin/Java + Go wrapper that embeds the transports for Android/iOS | MIT | POM license entry; upstream repo `github.com/tladesignz/IPtProxy` |
 | Lyrebird | Pluggable transports: **obfs4**, **webtunnel**, **meek_lite** | **GPL-3.0** | POM license URL points at `gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird` `LICENSE-GPL3` |
 | Snowflake | Snowflake pluggable transport | BSD-3-Clause | POM license entry (BSD-3-Clause) |
-| DNSTT | DNS-tunnel pluggable transport | **Not verified from a primary source** | See below |
+| DNSTT | DNS-tunnel pluggable transport | CC0-1.0 (public domain dedication) | Primary source verified 2027-01-01: `COPYING` in upstream `www.bamsoftware.com/git/dnstt.git` is the CC0 1.0 Universal legal code |
 
-### DNSTT — license not primary-verified
+### DNSTT — CC0-1.0, primary-verified 2027-01-01
 
 DNSTT is David Fifield's DNS tunnel
-(`www.bamsoftware.com/software/dnstt/`). Its license could not
-be verified from the primary source during Phase 1 doc work:
-the upstream site returned HTTP 403 to the fetch. Secondary
-indications — a downstream fork stating the original is
-contributed to the public domain, and Go package license
-indexing showing CC0-1.0 from a `COPYING` file in a mirror —
-suggest public-domain/CC0 terms, but **that is not verified**
-and must not be relied on. Before any release beyond the
-owner's device, fetch the `COPYING`/license file from the
-upstream DNSTT repository (or from the exact source tree
-IPtProxy 5.11.0 vendored) and replace this section with the
-verified identification. Note the IPtProxy POM's three listed
-licenses (MIT/GPL-3.0/BSD-3-Clause) do not include a
-public-domain/CC0 entry, which is consistent with DNSTT being
-public domain — but consistency is not verification.
+(`www.bamsoftware.com/software/dnstt/`). Phase 1 could not
+verify its license (upstream site returned HTTP 403). Phase 5
+cloned the primary repository
+(`https://www.bamsoftware.com/git/dnstt.git`) and read its
+`COPYING` file directly: it is the Creative Commons CC0 1.0
+Universal legal code — a public-domain dedication. This is
+consistent with the IPtProxy POM listing only
+MIT/GPL-3.0/BSD-3-Clause (no entry needed for CC0). The exact
+vendored copy inside IPtProxy 5.11.0 was not separately
+diffed against upstream; if IPtProxy's DNSTT fork diverges,
+its changes would carry their own terms — check before public
+distribution.
 
 ### GPL-3.0 obligation (Lyrebird) — flagged
 
@@ -94,8 +91,9 @@ obligation attaches to the shipped binary for them.
 - **Lyrebird GPL-3.0 corresponding source** — see the flagged
   obligation above. This is the single hardest blocker for
   public distribution.
-- **DNSTT license** — unverified from a primary source; see
-  above.
+- **DNSTT vendored copy** — upstream is CC0-1.0
+  (primary-verified); the copy inside IPtProxy 5.11.0 was not
+  diffed against upstream.
 - Tor itself and its bundled libraries (OpenSSL, libevent,
   zlib, zstd, …) inside tor-android's `libtor.so` need their
   notices; the BSD-3-Clause POM entry covers tor-android, not

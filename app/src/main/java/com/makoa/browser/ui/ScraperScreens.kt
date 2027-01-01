@@ -212,8 +212,11 @@ fun ScraperHomeScreen(
     onRun: (SiteConfig, Boolean) -> Unit,
     onDiscardResume: (SiteConfig) -> Unit,
     onOpenProgress: () -> Unit,
+    initialDeleteTarget: SiteConfig? = null,
 ) {
-    var deleteTarget by remember { mutableStateOf<SiteConfig?>(null) }
+    var deleteTarget by remember(initialDeleteTarget) {
+        mutableStateOf(initialDeleteTarget)
+    }
     MakoaScreen(title = "Scraper", onBack = onBack) {
         if (torState !is TorState.On) {
             NoteCard(

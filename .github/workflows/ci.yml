@@ -65,6 +65,16 @@ jobs:
       - name: Build debug APK (arm64-v8a, debug signing only)
         run: python3 .github/scripts/run-gradle.py assembleDebug --stacktrace
 
+      # APK size + hash as notices: artifact download needs auth,
+      # notices are readable via the public check-runs API.
+      - name: Report APK size and SHA-256
+        run: |
+          for apk in app/build/outputs/apk/debug/*.apk; do
+            size=$(stat -c%s "$apk")
+            hash=$(sha256sum "$apk" | cut -d' ' -f1)
+            echo "::notice::APK $(basename "$apk") size=$size bytes sha256=$hash"
+          done
+
       - name: Upload APK
         uses: actions/upload-artifact@v7.0.2
         with:

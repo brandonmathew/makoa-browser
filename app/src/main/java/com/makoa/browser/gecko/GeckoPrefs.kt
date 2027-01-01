@@ -127,9 +127,17 @@ object GeckoPrefs {
         "network.proxy.type",
         "network.proxy.socks",
         "network.proxy.socks_port",
+        "network.proxy.socks_version",
         "network.proxy.socks_remote_dns",
+        "network.proxy.socks5_remote_dns",
+        "network.proxy.no_proxies_on",
+        "network.proxy.allow_hijacking_localhost",
         "network.trr.mode",
+        "network.dns.disablePrefetch",
+        "network.captive-portal-service.enabled",
         "media.peerconnection.enabled",
+        "media.navigator.enabled",
+        "geo.enabled",
     )
 
     /** Re-asserted when the security level changes. */

@@ -10,7 +10,6 @@ import java.net.URLEncoder
 object SearchEngine {
 
     private const val DDG_SEARCH = "https://duckduckgo.com/?q="
-    private val schemeRegex = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://""")
     private val hostLikeRegex = Regex(
         """^(localhost|[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+)(:\d+)?([/?#].*)?$""",
     )
@@ -19,8 +18,16 @@ object SearchEngine {
     fun resolve(input: String): String {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return "about:blank"
-        if (schemeRegex.containsMatchIn(trimmed)) return trimmed
-        if (trimmed.startsWith("about:")) return trimmed
+        // Only http/https load in Makoa; any other scheme typed
+        // in the address bar becomes a search, never an
+        // external-app handoff (Phase 5 audit).
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("http://") ||
+            lower.startsWith("https://")
+        ) {
+            return trimmed
+        }
+        if (lower == "about:blank") return "about:blank"
         if (hostLikeRegex.matches(trimmed)) {
             // .onion services are HTTP by default; clearnet hosts get
             // HTTPS (Gecko HTTPS-only mode is the backstop).

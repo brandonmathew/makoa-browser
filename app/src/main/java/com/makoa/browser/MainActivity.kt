@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.lifecycleScope
 import androidx.core.content.FileProvider
 import com.makoa.browser.bookmarks.BookmarkRepository
+import com.makoa.browser.crash.CrashLog
 import com.makoa.browser.crash.Redactor
 import com.makoa.browser.downloads.DownloadItem
 import com.makoa.browser.media.DetectedMedia
@@ -43,6 +44,7 @@ import com.makoa.browser.ui.DryRunLoadingScreen
 import com.makoa.browser.ui.DryRunScreen
 import com.makoa.browser.ui.ScraperErrorScreen
 import com.makoa.browser.ui.ScraperHomeScreen
+import com.makoa.browser.ui.DiagnosticsInfo
 import com.makoa.browser.ui.SettingsScreen
 import com.makoa.browser.ui.SiteConfigEditorScreen
 import com.makoa.browser.ui.TabTrayScreen
@@ -76,7 +78,7 @@ private const val NEW_SCRIPT_TEMPLATE = """// ==UserScript==
 
 (function () {
   'use strict';
-  GM_log('Hello from My script on ' + location.href);
+  GM_log('Hello from My script');
 })();
 """
 
@@ -526,6 +528,46 @@ class MainActivity : ComponentActivity() {
                             ?: app.downloadStorage.defaultDirLabel(),
                         onChooseDownloadFolder = { chooseDownloadFolder() },
                         onOpenDownloads = { screen = Screen.DOWNLOADS },
+                        diagnostics = DiagnosticsInfo(
+                            appVersion = "${BuildConfig.VERSION_NAME} " +
+                                "(${BuildConfig.VERSION_CODE})",
+                            torBootstrap = when (val state = torState) {
+                                is com.makoa.browser.tor.TorState.On ->
+                                    "100% · SOCKS ${state.socksPort}"
+                                is com.makoa.browser.tor.TorState
+                                    .Starting ->
+                                    "${state.bootstrapPercent}% " +
+                                        state.summary
+                                is com.makoa.browser.tor.TorState.Error ->
+                                    "error"
+                                com.makoa.browser.tor.TorState.Stopping ->
+                                    "stopping"
+                                com.makoa.browser.tor.TorState.Off -> "off"
+                            },
+                            bridgesState = if (appSettings.bridgesEnabled) {
+                                "on · " +
+                                    appSettings.bridgeTransport.label
+                            } else {
+                                "off"
+                            },
+                            lastCrash = CrashLog
+                                .lastCrashSummary(this@MainActivity)
+                                ?: "none recorded",
+                            logLocation = "Android/data/" +
+                                "com.makoa.browser/files/",
+                            logSize = formatLogBytes(
+                                CrashLog.logBytes(this@MainActivity),
+                            ),
+                            bookmarkCount = bookmarks.size,
+                            scriptCount = userScripts.size,
+                            configCount = scraperConfigs.size,
+                            downloadCount = downloads.size,
+                        ),
+                        onCopyLog = { copyLog() },
+                        onShareLog = { shareLog() },
+                        onClearLogs = {
+                            CrashLog.clearLogs(this@MainActivity)
+                        },
                     )
                     Screen.DOWNLOADS -> DownloadsScreen(
                         downloads = downloads,
@@ -708,6 +750,46 @@ class MainActivity : ComponentActivity() {
                         onStop = { app.scraperController.stopCrawl() },
                         onOpenBrowser = { screen = Screen.BROWSER },
                         onOpenDownloads = { screen = Screen.DOWNLOADS },
+                        diagnostics = DiagnosticsInfo(
+                            appVersion = "${BuildConfig.VERSION_NAME} " +
+                                "(${BuildConfig.VERSION_CODE})",
+                            torBootstrap = when (val state = torState) {
+                                is com.makoa.browser.tor.TorState.On ->
+                                    "100% · SOCKS ${state.socksPort}"
+                                is com.makoa.browser.tor.TorState
+                                    .Starting ->
+                                    "${state.bootstrapPercent}% " +
+                                        state.summary
+                                is com.makoa.browser.tor.TorState.Error ->
+                                    "error"
+                                com.makoa.browser.tor.TorState.Stopping ->
+                                    "stopping"
+                                com.makoa.browser.tor.TorState.Off -> "off"
+                            },
+                            bridgesState = if (appSettings.bridgesEnabled) {
+                                "on · " +
+                                    appSettings.bridgeTransport.label
+                            } else {
+                                "off"
+                            },
+                            lastCrash = CrashLog
+                                .lastCrashSummary(this@MainActivity)
+                                ?: "none recorded",
+                            logLocation = "Android/data/" +
+                                "com.makoa.browser/files/",
+                            logSize = formatLogBytes(
+                                CrashLog.logBytes(this@MainActivity),
+                            ),
+                            bookmarkCount = bookmarks.size,
+                            scriptCount = userScripts.size,
+                            configCount = scraperConfigs.size,
+                            downloadCount = downloads.size,
+                        ),
+                        onCopyLog = { copyLog() },
+                        onShareLog = { shareLog() },
+                        onClearLogs = {
+                            CrashLog.clearLogs(this@MainActivity)
+                        },
                     )
                     Screen.SCRIPTS -> ScriptManagerScreen(
                         scripts = userScripts,
@@ -1030,6 +1112,50 @@ class MainActivity : ComponentActivity() {
             putExtra(Intent.EXTRA_TEXT, url)
         }
         startActivity(Intent.createChooser(intent, "Share link"))
+    }
+
+    private fun formatLogBytes(bytes: Long): String = when {
+        bytes < 1024 -> "$bytes B"
+        bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+        else -> "%.1f MB".format(bytes / 1024.0 / 1024.0)
+    }
+
+    private fun copyLog() {
+        val text = CrashLog.readMainLog(this)
+            .ifBlank { "Makoa log is empty." }
+        val clipboard =
+            getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(
+            ClipData.newPlainText("Makoa redacted log", text),
+        )
+    }
+
+    private fun shareLog() {
+        val text = CrashLog.readMainLog(this)
+            .ifBlank { "Makoa log is empty." }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Makoa Browser redacted log")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        startActivity(Intent.createChooser(intent, "Share redacted log"))
+    }
+
+    override fun onDestroy() {
+        // Clear-on-exit (Phase 5 audit): finishing the activity
+        // clears site data/tabs and stops Tor instead of leaving
+        // the daemon + profile behind. Swipe-away from recents
+        // may not call onDestroy; that residual is documented in
+        // docs/LEAK_AUDIT.md. Rotation/config change is not
+        // finishing and clears nothing.
+        if (isFinishing) {
+            runCatching {
+                val app = application as MakoaApp
+                app.geckoEngine.clearSiteDataAndResetTabs {}
+                app.torController.stop()
+            }
+        }
+        super.onDestroy()
     }
 
     private fun copyUrl(url: String) {
