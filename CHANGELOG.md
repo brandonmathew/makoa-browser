@@ -12,7 +12,11 @@
   error, delete/discard dialogs, bookmarks empty font-1.3
   added; every golden visually inspected.
 - Accessibility: light secondary darkened to 4.7:1 contrast;
-  Tor status dot colors theme-aware (≥3:1 on dark surfaces).
+  Tor status dot colors theme-aware (≥3:1 on dark surfaces);
+  full color scheme (no baseline lavender), outline/editor
+  contrast fixes, semantics pass (roles, labels, headings,
+  live regions), media badge no longer error-red or clipped,
+  HTTP warning icon instead of padlock. 92 screenshot goldens.
 - Leak/fail-closed audit (docs/LEAK_AUDIT.md) with fixes:
   proxy-pref verification fail-closed while pending + full
   critical-key readback; http/https-only navigation (no

@@ -18,7 +18,17 @@ find-no-matches, media-empty dialog, Safest settings,
 diagnostics dark font-1.3, About/updates, crawl stopped,
 dry-run loading, scraper error, config delete dialog, script
 delete dialog, editor discard-changes dialog, bookmarks empty
-font-1.3. Final golden count recorded with CI outcome below.
+font-1.3. A second audit-driven batch added 9 more (Tor
+Off/Stopping, Safest pill, both-overrides pill font-1.3,
+message dialog, script-detail console, install-review bottom,
+DRM variant picker, finalizing download). **Final: 92
+goldens**, all visually inspected after the full-color-scheme
+change (66 changed) and after the pill-row wrap fix. QA fixes
+from inspection: duplicated crawl subtitle, diagnostics log
+button truncation at font 1.3, override-pill truncation and
+media-badge clipping at font 1.3 (label shortened, row wraps),
+warning icon on blank page (now neutral search icon; warning
+is HTTP-only, padlock HTTPS/onion-only).
 
 Cannot be captured in Robolectric, honestly: real Gecko page
 content (shell captures use a placeholder page area), system
@@ -126,4 +136,11 @@ distribution; sideload-to-owner only.
 
 ## CI outcome
 
-Recorded after the Phase 5 runs complete.
+Green: run 53198026173
+(https://github.com/brandonmathew/makoa-browser/actions/runs/53198026173)
+at commit d2b3923 — lint, verify-before-record screenshot
+verification (92 goldens), unit tests, debug APK assembly all
+pass. Debug APK: 135,177,792 bytes (128.9 MiB, arm64-v8a;
+GeckoView native libs dominate), SHA-256
+2de1b2d52662735e58dcb020c0d36094ab083bfb45c4e2b190f97d8a95723f3d.
+Debug signing only; this is not the final signed APK.
