@@ -36,16 +36,31 @@ jobs:
       - name: Lint
         run: python3 .github/scripts/run-gradle.py lintDebug --stacktrace
 
+      # Verify MUST run before record: recordRoborazziDebug
+      # overwrites the committed goldens under app/screenshots/, so
+      # verifying after recording would compare the new screenshots
+      # against themselves and always pass. Verify first, against
+      # the goldens as committed.
+      #
+      # continue-on-error: a verify failure (visual diff) must not
+      # stop the record/build/upload/publish steps below — the
+      # recorded screenshots are exactly what visual QA needs to
+      # judge the diff. The final gate step re-fails the job if
+      # this step's outcome was failure, so a diff still turns CI
+      # red. (With continue-on-error, steps.<id>.outcome is the
+      # real result; conclusion is forced to success.)
+      - name: Verify screenshots against committed goldens
+        id: verify-screenshots
+        if: hashFiles('app/screenshots/*.png') != ''
+        continue-on-error: true
+        run: python3 .github/scripts/run-gradle.py verifyRoborazziDebug --stacktrace
+
       # Record mode runs the unit tests plus the Roborazzi
-      # screenshot tests and writes the S25-profile screenshots for
-      # visual review. Once goldens are reviewed and committed under
-      # app/screenshots/, the verify step below enforces them.
+      # screenshot tests and writes fresh S25-profile screenshots
+      # for visual review. --no-build-cache: a cached record task
+      # produced no screenshot files (Phase 0).
       - name: Unit tests + record screenshots
         run: python3 .github/scripts/run-gradle.py recordRoborazziDebug --no-build-cache --stacktrace
-
-      - name: Verify screenshots against committed goldens
-        if: hashFiles('app/screenshots/*.png') != ''
-        run: python3 .github/scripts/run-gradle.py verifyRoborazziDebug --stacktrace
 
       - name: Build debug APK (arm64-v8a, debug signing only)
         run: python3 .github/scripts/run-gradle.py assembleDebug --stacktrace
@@ -71,8 +86,13 @@ jobs:
       # the authoring VM. Publish the recorded screenshots to a
       # throwaway review branch so they can be fetched over git,
       # inspected, and only then committed as goldens on main.
+      #
+      # always() on main, not success(): after a verify failure the
+      # recorded screenshots (and Roborazzi diff images) are the
+      # evidence needed to review the change, so publishing must
+      # happen even when an earlier step failed.
       - name: Publish screenshots to review branch
-        if: success() && github.ref == 'refs/heads/main'
+        if: always() && github.ref == 'refs/heads/main'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -80,11 +100,24 @@ jobs:
           trap 'echo "::error::publish-screenshots failed at line $LINENO"' ERR
           set -e
           rm -rf /tmp/shots-review && mkdir -p /tmp/shots-review
-          find . -path ./.git -prune -o -name '*.png' -print > /tmp/pngs.txt || true
+          # Recorded screenshots keep their golden filenames so
+          # reviewed files can be committed back as-is. Roborazzi
+          # verify diffs (written before record ran) are published
+          # alongside with a diff- prefix so they cannot overwrite
+          # the recorded screenshots of the same name.
+          find app/screenshots -maxdepth 1 -name '*.png' -print > /tmp/pngs.txt || true
           sed 's/^/::notice::png: /' /tmp/pngs.txt
           while IFS= read -r f; do cp "$f" /tmp/shots-review/; done < /tmp/pngs.txt
+          if [ -d app/build/outputs/roborazzi ]; then
+            find app/build/outputs/roborazzi -name '*.png' -print > /tmp/diff-pngs.txt || true
+            sed 's/^/::notice::diff png: /' /tmp/diff-pngs.txt
+            while IFS= read -r f; do cp "$f" "/tmp/shots-review/diff-$(basename "$f")"; done < /tmp/diff-pngs.txt
+          fi
           ls -la /tmp/shots-review
-          test -n "$(ls /tmp/shots-review/*.png 2>/dev/null)"
+          if [ -z "$(ls /tmp/shots-review/*.png 2>/dev/null)" ]; then
+            echo "::warning::no screenshots to publish (record step may have failed before writing any)"
+            exit 0
+          fi
           cd /tmp/shots-review
           git init -q -b screenshots-review
           git config user.name "github-actions[bot]"
@@ -92,3 +125,15 @@ jobs:
           git add -A
           git commit -qm "Screenshots for visual QA from ${GITHUB_SHA}"
           git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:screenshots-review 2>&1 | tee /tmp/push.log || { sed 's/^/::error::push: /' /tmp/push.log; exit 1; }
+
+      # Final gate: the verify step above ran with
+      # continue-on-error so record/build/publish could still run
+      # after a visual diff. Re-assert its real outcome here so a
+      # screenshot diff still fails the job. If verify was skipped
+      # (no committed goldens yet) or passed, this is a no-op; any
+      # other step failure has already failed the job on its own.
+      - name: Fail if screenshot verification failed
+        if: always() && steps.verify-screenshots.outcome == 'failure'
+        run: |
+          echo "::error::verifyRoborazziDebug failed against committed goldens. Review the recorded screenshots on the screenshots-review branch / artifact; commit updated goldens only after visual review."
+          exit 1

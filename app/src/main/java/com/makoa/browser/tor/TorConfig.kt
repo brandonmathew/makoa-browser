@@ -25,7 +25,29 @@ object TorConfig {
          * wired in Phase 1 (see docs/PHASE0.md).
          */
         val transportPluginLines: List<String> = emptyList(),
-    )
+    ) {
+        companion object {
+            /**
+             * Builds settings from parsed bridge lines plus the
+             * loopback SOCKS ports IPtProxy allocated per transport.
+             * Lines are re-rendered from parsed parts (injection-safe).
+             */
+            fun fromParsed(
+                enabled: Boolean,
+                parsed: BridgeParseResult,
+                transportPorts: Map<String, Int>,
+            ): BridgeSettings = BridgeSettings(
+                enabled = enabled,
+                bridgeLines = parsed.lines.map { it.torrcLine() },
+                transportPluginLines = parsed.transportsNeeded
+                    .mapNotNull { name ->
+                        transportPorts[name]?.let { port ->
+                            "$name socks5 127.0.0.1:$port"
+                        }
+                    },
+            )
+        }
+    }
 
     fun buildTorrc(bridges: BridgeSettings = BridgeSettings()): String {
         val lines = mutableListOf(

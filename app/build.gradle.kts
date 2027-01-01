@@ -2,6 +2,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.roborazzi)
+    alias(libs.plugins.ksp)
 }
 
 android {
@@ -24,8 +25,8 @@ android {
         // libraries, but opting into Android 17 target behavior
         // (e.g. ACCESS_LOCAL_NETWORK) is a separate, deliberate step.
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-phase0"
+        versionCode = 2
+        versionName = "0.2.0-phase1"
 
         // S25 is arm64-v8a; single-ABI keeps the Gecko+Tor+IPtProxy
         // APK size sane. Other ABIs are a later, explicit decision.
@@ -106,6 +107,9 @@ dependencies {
     implementation(libs.geckoview.arm64)
     implementation(libs.tor.android)
     implementation(libs.iptproxy)
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

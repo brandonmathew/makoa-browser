@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.os.IBinder
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
+import com.makoa.browser.settings.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,26 +21,25 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.torproject.jni.TorService
+import java.io.File
 
 /**
- * Owns the embedded Tor daemon lifecycle via tor-android's
- * [TorService].
+ * Owns the embedded Tor daemon (tor-android [TorService]) plus
+ * IPtProxy pluggable transports for bridges.
  *
- * Verified against tor-android 0.4.9.18.1 (AAR bytecode):
- * - Starting/binding the service starts Tor in `onCreate`.
- * - Status is broadcast (LocalBroadcastManager + package-scoped
- *   broadcast) as ACTION_STATUS with EXTRA_STATUS in
- *   {STARTING, ON, OFF}; ON means CIRCUIT_ESTABLISHED.
- * - The user torrc (`TorService.getTorrc`) is read at startup;
- *   the library's defaults-torrc sets auto ports, which our torrc
- *   overrides with a fixed loopback SOCKS port.
- * - Bootstrap percent is not broadcast; it is polled over the
- *   control connection via `getInfo("status/bootstrap-phase")`.
- * - NEWNYM goes through `torControlConnection.signal("NEWNYM")`.
+ * IPtProxy 5.11.0 API verified from the AAR with javap
+ * (2027-01-01): `IPtProxy.Controller(stateDir, enableLogging,
+ * unsafeLogging, logLevel, OnTransportEvents)`,
+ * `start(transportName, proxy)`, `port(name)`, `localAddress(name)`,
+ * `stop(name)`; transport name constants obfs4 / snowflake /
+ * webtunnel / meek_lite / dnstt. One Controller instance is kept
+ * for the process lifetime (upstream caveat: do not instantiate
+ * multiple). Logging is disabled and unsafeLogging=false so bridge
+ * addresses are not written to disk logs.
  *
- * Fail-closed: [TorState.isReady] is true only when circuits are
- * established. Callers must not load pages or start downloads
- * in any other state.
+ * Fail-closed: [TorState.isReady] only when circuits established.
+ * Bridge misconfiguration is an Error state, never a silent
+ * fallback to direct Tor or clearnet.
  */
 class TorController(context: Context) {
 
@@ -53,6 +53,8 @@ class TorController(context: Context) {
     private var bound = false
     private var bootstrapJob: Job? = null
     private var receiverRegistered = false
+    private var ptController: IPtProxy.Controller? = null
+    private val startedTransports = mutableSetOf<String>()
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -89,11 +91,129 @@ class TorController(context: Context) {
         }
     }
 
-    fun start(bridges: TorConfig.BridgeSettings = TorConfig.BridgeSettings()) {
+    fun start(settings: AppSettings = AppSettings()) {
         if (_state.value is TorState.Starting || _state.value is TorState.On) return
         _state.value = TorState.Starting()
+        scope.launch {
+            val bridges = withContext(Dispatchers.IO) {
+                runCatching { prepareBridges(settings) }
+            }.getOrElse { error ->
+                _state.value = TorState.Error(
+                    error.message ?: "Bridge setup failed",
+                )
+                return@launch
+            }
+            startTorService(bridges)
+        }
+    }
+
+    /** Stop then start with new settings (bridge changes need this). */
+    fun restart(settings: AppSettings) {
+        stop()
+        // TorService shutdown is async; brief settle before restart
+        // so the new torrc is the one read at startup.
+        scope.launch {
+            delay(750)
+            start(settings)
+        }
+    }
+
+    /**
+     * Validates bridge settings and starts IPtProxy transports.
+     * Throws IllegalStateException with a user-facing, address-free
+     * message on any problem (fail closed).
+     */
+    private fun prepareBridges(settings: AppSettings): TorConfig.BridgeSettings {
+        if (!settings.bridgesEnabled) {
+            stopTransports()
+            return TorConfig.BridgeSettings()
+        }
+        val parsed = BridgeParser.parse(settings.bridgeLinesText)
+        if (!parsed.isValid) {
+            throw IllegalStateException(
+                "Bridge lines invalid: ${parsed.errors.firstOrNull().orEmpty()}",
+            )
+        }
+        if (parsed.lines.isEmpty()) {
+            throw IllegalStateException(
+                "Bridges are on but no bridge lines are saved",
+            )
+        }
+        val selectionErrors =
+            BridgeParser.validateSelection(settings.bridgeTransport, parsed)
+        if (selectionErrors.isNotEmpty()) {
+            throw IllegalStateException(selectionErrors.first())
+        }
+        val unsupported = parsed.transportsNeeded - SUPPORTED_TRANSPORTS
+        if (unsupported.isNotEmpty()) {
+            throw IllegalStateException(
+                "Transport not supported by IPtProxy: ${unsupported.joinToString()}",
+            )
+        }
+        val ports = startTransports(parsed.transportsNeeded)
+        return TorConfig.BridgeSettings.fromParsed(
+            enabled = true,
+            parsed = parsed,
+            transportPorts = ports,
+        )
+    }
+
+    private fun startTransports(names: Set<String>): Map<String, Int> {
+        if (names.isEmpty()) {
+            stopTransports()
+            return emptyMap()
+        }
+        val controller = ptController ?: run {
+            val stateDir = File(appContext.noBackupFilesDir, "pt_state")
+            stateDir.mkdirs()
+            IPtProxy.Controller(
+                stateDir.absolutePath,
+                false, // enableLogging: no bridge addresses on disk
+                false, // unsafeLogging
+                "WARN",
+                object : IPtProxy.OnTransportEvents {
+                    override fun connected(name: String?) = Unit
+                    override fun error(name: String?, error: Exception?) {
+                        if (_state.value is TorState.Starting) {
+                            _state.value = TorState.Error(
+                                "Pluggable transport failed: ${name.orEmpty()}",
+                            )
+                        }
+                    }
+                    override fun stopped(name: String?, error: Exception?) = Unit
+                },
+            ).also { ptController = it }
+        }
+        // Stop transports no longer needed, start the needed ones.
+        (startedTransports - names).forEach { name ->
+            runCatching { controller.stop(name) }
+            startedTransports.remove(name)
+        }
+        val ports = mutableMapOf<String, Int>()
+        for (name in names) {
+            if (name !in startedTransports) {
+                controller.start(name, "")
+                startedTransports.add(name)
+            }
+            val port = controller.port(name).toInt()
+            if (port <= 0) {
+                throw IllegalStateException(
+                    "Pluggable transport $name did not allocate a port",
+                )
+            }
+            ports[name] = port
+        }
+        return ports
+    }
+
+    private fun stopTransports() {
+        val controller = ptController ?: return
+        startedTransports.forEach { name -> runCatching { controller.stop(name) } }
+        startedTransports.clear()
+    }
+
+    private fun startTorService(bridges: TorConfig.BridgeSettings) {
         try {
-            // Write our torrc before the service reads it.
             val torrc = TorService.getTorrc(appContext)
             torrc.parentFile?.mkdirs()
             torrc.writeText(TorConfig.buildTorrc(bridges))
@@ -119,17 +239,15 @@ class TorController(context: Context) {
             bound = false
         }
         service = null
-        // stopService triggers TorService.onDestroy, which shuts Tor
-        // down over the control connection.
         appContext.stopService(Intent(appContext, TorService::class.java))
         unregisterReceiver()
+        scope.launch(Dispatchers.IO) { stopTransports() }
         _state.value = TorState.Off
     }
 
     /**
-     * Requests a new Tor identity (fresh circuits). Callers are
-     * responsible for also clearing cookies/site storage and tab
-     * state; NEWNYM alone does not unlink a browsing session.
+     * New Tor identity (fresh circuits). Caller also clears
+     * cookies/storage/tabs; NEWNYM alone does not unlink a session.
      */
     suspend fun newIdentity(): Boolean {
         val control = service?.torControlConnection ?: return false
@@ -144,8 +262,6 @@ class TorController(context: Context) {
         _state.value = if (port > 0) {
             TorState.On(port)
         } else {
-            // Circuits are up but we cannot confirm the SOCKS port:
-            // stay fail-closed rather than guess.
             TorState.Error("Tor is on but SOCKS port is unknown")
         }
     }
@@ -184,5 +300,16 @@ class TorController(context: Context) {
                 .unregisterReceiver(statusReceiver)
         }
         receiverRegistered = false
+    }
+
+    companion object {
+        /** Transports IPtProxy 5.11.0 can start (AAR constants). */
+        val SUPPORTED_TRANSPORTS: Set<String> = setOf(
+            IPtProxy.IPtProxy.Obfs4,
+            IPtProxy.IPtProxy.Snowflake,
+            IPtProxy.IPtProxy.Webtunnel,
+            IPtProxy.IPtProxy.MeekLite,
+            IPtProxy.IPtProxy.Dnstt,
+        )
     }
 }

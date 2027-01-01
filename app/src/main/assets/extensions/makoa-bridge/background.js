@@ -11,11 +11,16 @@
  *     a dynamic script-injection proof (tabs.executeScript) — the
  *     mechanism the userscript engine will build on.
  *
- * This script never blocks or modifies requests in Phase 0, and it
- * never sends anything anywhere except the native app.
+ * Phase 1: also enforces the security-level script policy
+ * (Safer: no script requests from non-HTTPS clearnet pages;
+ * Safest: no script requests at all). Inline scripts cannot be
+ * blocked here — per-session allowJavascript covers direct loads;
+ * see docs/HARDENING.md. Nothing is sent anywhere except the
+ * native app.
  */
 
 const NATIVE_APP = "makoa";
+let securityLevel = "standard";
 const MEDIA_EXTENSIONS = new Set([
   "m3u8", "mpd", "mp4", "m4v", "webm", "mov", "mkv",
   "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac",
@@ -103,6 +108,12 @@ if (browser.webNavigation && browser.webNavigation.onCommitted) {
 // Content-script messages: media elements + execution proof.
 browser.runtime.onMessage.addListener((message, sender) => {
   if (!message || typeof message.type !== "string") return;
+  if (message.type === "policy-request") {
+    return Promise.resolve({
+      mediaTapToPlay: securityLevel !== "standard",
+      level: securityLevel,
+    });
+  }
   browser.runtime.sendNativeMessage(NATIVE_APP, {
     type: message.type,
     source: "content",
@@ -121,6 +132,18 @@ try {
     if (!message || typeof message.type !== "string") return;
     if (message.type === "ping") {
       nativePort.postMessage({ type: "pong" });
+    } else if (message.type === "security-policy") {
+      securityLevel = String(message.level || "standard");
+      nativePort.postMessage({ type: "security-policy-ok", level: securityLevel });
+      // Push tap-to-play policy to already-open tabs.
+      browser.tabs.query({}).then((tabs) => {
+        for (const tab of tabs) {
+          browser.tabs.sendMessage(tab.id, {
+            type: "security-policy",
+            mediaTapToPlay: securityLevel !== "standard",
+          }).catch(() => {});
+        }
+      }).catch(() => {});
     } else if (message.type === "inject-proof") {
       // Dynamic injection proof: run a snippet in the active tab
       // that reports back through the content-script channel.
@@ -146,3 +169,31 @@ try {
   // Native messaging unavailable: media reporting via
   // sendNativeMessage above will simply fail soft.
 }
+
+// --- Security-level script policy (native app is source of truth) ---
+
+function isOnionUrl(url) {
+  try {
+    return new URL(url).hostname.toLowerCase().endsWith(".onion");
+  } catch (e) {
+    return false;
+  }
+}
+
+function scriptAllowedForPage(pageUrl) {
+  if (securityLevel === "standard") return true;
+  if (!pageUrl || pageUrl.startsWith("about:")) return true;
+  if (securityLevel === "safest") return false;
+  // safer: HTTPS and .onion pages may run scripts.
+  return pageUrl.startsWith("https://") || isOnionUrl(pageUrl);
+}
+
+browser.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    if (details.type !== "script") return {};
+    const pageUrl = details.documentUrl || details.originUrl || "";
+    return scriptAllowedForPage(pageUrl) ? {} : { cancel: true };
+  },
+  { urls: ["<all_urls>"] },
+  ["blocking"]
+);

@@ -1,74 +1,128 @@
 package com.makoa.browser.gecko
 
+import com.makoa.browser.settings.SecurityLevel
 import com.makoa.browser.tor.TorConfig
 
 /**
  * Proxy + hardening preferences for Gecko.
  *
- * GeckoView has no public proxy API. Phase 0 uses two mechanisms
- * and verifies the result, because neither alone is a documented
- * production contract:
+ * GeckoView has no public proxy API. Two mechanisms are combined
+ * and verified, because neither alone is a documented production
+ * contract:
+ * 1. `geckoview-config.yaml` via GeckoRuntimeSettings.configFilePath
+ *    before runtime creation, so prefs apply before any load.
+ * 2. GeckoPreferenceController (experimental in 162) re-asserts
+ *    prefs and reads critical ones back; mismatch blocks browsing
+ *    (fail closed). Security-level prefs re-assert on level change.
  *
- * 1. A `geckoview-config.yaml` written to internal storage and
- *    passed via `GeckoRuntimeSettings.Builder.configFilePath()`
- *    before the runtime is created, so prefs apply before any load.
- *    (Explicitly setting the path enables config reading
- *    unconditionally; the /data/local/tmp default is debug-only.)
- * 2. `GeckoPreferenceController.setGeckoPref` (experimental API in
- *    GeckoView 162) re-asserts the critical proxy prefs after
- *    runtime init, and `getGeckoPref` reads them back. If the
- *    read-back does not match, browsing stays blocked (fail closed).
- *
- * Whether every pref below exists / takes effect in GeckoView 162
- * is a Phase 0 verification item (docs/PHASE0.md), not an assumption.
+ * Whether every pref exists/takes effect in GeckoView 162 is a
+ * device-verification item (docs/HARDENING.md), not an assumption.
  */
 object GeckoPrefs {
 
-    /** Ordered pref map: String / Int / Boolean values only. */
-    fun prefs(socksPort: Int = TorConfig.SOCKS_PORT): Map<String, Any> = linkedMapOf(
-        // --- Tor SOCKS proxy: everything through Tor, DNS remote ---
+    /** Tor Browser reports Android 10 for all Android devices. */
+    const val STANDARD_UA =
+        "Mozilla/5.0 (Android 10; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0"
+
+    fun prefs(
+        socksPort: Int = TorConfig.SOCKS_PORT,
+        level: SecurityLevel = SecurityLevel.STANDARD,
+    ): Map<String, Any> = linkedMapOf(
+        // Tor SOCKS proxy: everything through Tor, DNS remote.
         "network.proxy.type" to 1,
         "network.proxy.socks" to TorConfig.SOCKS_HOST,
         "network.proxy.socks_port" to socksPort,
         "network.proxy.socks_version" to 5,
         "network.proxy.socks_remote_dns" to true,
         "network.proxy.socks5_remote_dns" to true,
-        // No proxy bypass list (localhost hijack / fingerprinting).
         "network.proxy.no_proxies_on" to "",
         "network.proxy.allow_hijacking_localhost" to false,
-        // DNS-over-HTTPS off: DNS must go through Tor, nowhere else.
         "network.trr.mode" to 5,
         "network.dns.disablePrefetch" to true,
         "network.prefetch-next" to false,
         "network.predictor.enabled" to false,
         "network.http.speculative-parallel-limit" to 0,
-
-        // --- Fingerprinting resistance (Tor Browser parity effort) ---
+        "network.captive-portal-service.enabled" to false,
+        "network.connectivity-service.enabled" to false,
+        // Fingerprinting resistance.
         "privacy.resistFingerprinting" to true,
         "privacy.resistFingerprinting.letterboxing" to true,
+        "privacy.resistFingerprinting.block_mozAddonManager" to true,
+        "privacy.resistFingerprinting.randomDataOnCanvasExtract" to true,
+        "privacy.spoof_english" to 2,
+        "general.useragent.override" to STANDARD_UA,
+        "intl.accept_languages" to "en-US, en",
+        "network.IDN_show_punycode" to true,
+        // Isolation: first-party / total cookie protection.
+        "privacy.firstparty.isolate" to true,
+        "network.cookie.cookieBehavior" to 5,
+        "network.cookie.cookieBehavior.pbmode" to 5,
+        "privacy.partition.network_state" to true,
+        "privacy.partition.serviceWorkers" to true,
         "privacy.trackingprotection.enabled" to true,
+        "privacy.trackingprotection.pbmode.enabled" to true,
         "privacy.trackingprotection.fingerprinting.enabled" to true,
         "privacy.trackingprotection.cryptomining.enabled" to true,
-        "intl.accept_languages" to "en-US, en",
-
-        // --- Leak / sensor surface off by default ---
-        // WebRTC fully off in Phase 0. A proxied-only mode is a
-        // later, separately verified decision.
+        "privacy.trackingprotection.socialtracking.enabled" to true,
+        "privacy.query_stripping.enabled" to true,
+        "privacy.query_stripping.enabled.pbmode" to true,
+        // Referrer / cache / session hygiene (no history).
+        "network.http.referer.trimmingPolicy" to 2,
+        "network.http.referer.XOriginPolicy" to 2,
+        "network.http.referer.spoofSource" to false,
+        "browser.privatebrowsing.autostart" to true,
+        "browser.cache.disk.enable" to false,
+        "browser.cache.offline.enable" to false,
+        "privacy.clearOnShutdown.cookies" to true,
+        "privacy.clearOnShutdown.cache" to true,
+        "privacy.clearOnShutdown.history" to true,
+        "privacy.clearOnShutdown.sessions" to true,
+        "privacy.clearOnShutdown.siteSettings" to true,
+        "browser.search.suggest.enabled" to false,
+        "browser.urlbar.suggest.searches" to false,
+        "browser.formfill.enable" to false,
+        "signon.rememberSignons" to false,
+        // Leak / sensor surface off by default.
         "media.peerconnection.enabled" to false,
+        "media.navigator.enabled" to false,
         "geo.enabled" to false,
         "dom.battery.enabled" to false,
-        // Safe Browsing lookups would leak browsing activity.
+        "device.sensors.enabled" to false,
+        "dom.vibrator.enabled" to false,
+        "dom.webnotifications.enabled" to false,
+        "dom.push.enabled" to false,
+        "dom.serviceWorkers.enabled" to false,
+        "permissions.default.geo" to 2,
+        "permissions.default.camera" to 2,
+        "permissions.default.microphone" to 2,
+        "permissions.default.desktop-notification" to 2,
+        "permissions.default.xr" to 2,
+        "media.eme.enabled" to false,
+        "media.gmp-provider.enabled" to false,
         "browser.safebrowsing.malware.enabled" to false,
         "browser.safebrowsing.phishing.enabled" to false,
         "browser.safebrowsing.downloads.enabled" to false,
-
-        // --- HTTPS-only for clearnet, onions treated as secure ---
+        // Telemetry / discovery / experiments off.
+        "toolkit.telemetry.enabled" to false,
+        "datareporting.healthreport.uploadEnabled" to false,
+        "datareporting.policy.dataSubmissionEnabled" to false,
+        "app.shield.optoutstudies.enabled" to false,
+        "browser.discovery.enabled" to false,
+        "browser.newtabpage.activity-stream.feeds.telemetry" to false,
+        "browser.newtabpage.activity-stream.telemetry" to false,
+        // HTTPS-only clearnet, onions secure.
         "dom.security.https_only_mode" to true,
         "dom.security.https_only_mode.upgrade_onion" to false,
         "dom.securecontext.allowlist_onions" to true,
+        // Security-level dependent.
+        "media.autoplay.default" to if (level.mediaTapToPlay) 5 else 1,
+        "gfx.downloadable_fonts.enabled" to level.downloadableFonts,
+        "mathml.disabled" to level.mathMlDisabled,
+        "svg.disabled" to level.svgDisabled,
+        "webgl.disabled" to (level != SecurityLevel.STANDARD),
     )
 
-    /** Prefs that must read back exactly or browsing stays blocked. */
+    /** Must read back exactly or browsing stays blocked. */
     val criticalProxyPrefs: List<String> = listOf(
         "network.proxy.type",
         "network.proxy.socks",
@@ -78,7 +132,15 @@ object GeckoPrefs {
         "media.peerconnection.enabled",
     )
 
-    /** Renders the geckoview-config.yaml content for [prefs]. */
+    /** Re-asserted when the security level changes. */
+    val securityLevelPrefs: List<String> = listOf(
+        "media.autoplay.default",
+        "gfx.downloadable_fonts.enabled",
+        "mathml.disabled",
+        "svg.disabled",
+        "webgl.disabled",
+    )
+
     fun renderConfigYaml(prefs: Map<String, Any> = prefs()): String {
         val sb = StringBuilder()
         sb.appendLine("# Generated by Makoa Browser. Do not edit.")

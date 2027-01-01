@@ -7,12 +7,16 @@ import android.content.Context
 import com.makoa.browser.media.DetectedMedia
 import com.makoa.browser.media.MediaClassifier
 import com.makoa.browser.media.MediaKind
+import com.makoa.browser.settings.SecurityLevel
+import com.makoa.browser.tabs.TabState
+import com.makoa.browser.tabs.TabsState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
@@ -20,30 +24,37 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
 import java.io.File
 
 data class BrowserState(
-    val currentUrl: String = "about:blank",
-    val title: String = "",
-    val progress: Int = 0,
-    val canGoBack: Boolean = false,
-    val canGoForward: Boolean = false,
-    val detectedMedia: List<DetectedMedia> = emptyList(),
+    val tabsState: TabsState = TabsState(),
+    val securityLevel: SecurityLevel = SecurityLevel.STANDARD,
     val extensionReady: Boolean = false,
     val contentScriptProofCount: Int = 0,
     val userscriptProofReceived: Boolean = false,
     /** null = not checked yet; true/false = critical prefs read-back. */
     val proxyPrefsVerified: Boolean? = null,
     val lastError: String? = null,
-)
+) {
+    val activeTab: TabState get() = tabsState.activeTab
+    // Convenience mirrors of the active tab (shell/diagnostics).
+    val currentUrl: String get() = activeTab.url
+    val title: String get() = activeTab.title
+    val progress: Int get() = activeTab.progress
+    val canGoBack: Boolean get() = activeTab.canGoBack
+    val canGoForward: Boolean get() = activeTab.canGoForward
+    val detectedMedia: List<DetectedMedia> get() = activeTab.detectedMedia
+}
 
 /**
- * Owns the GeckoRuntime + single Phase 0 session.
+ * Owns the GeckoRuntime and all tab sessions.
  *
  * Fail-closed: [isTorReady] gates every top-level load. Until Tor
- * circuits are established, navigation requests are denied (except
- * about:blank), so a page can never load direct if Tor is down.
+ * circuits are established and proxy prefs verified, navigation is
+ * denied (about: exempt), so a page can never load direct.
+ * All sessions are private-mode: no history, isolated storage.
  */
 class GeckoEngine(
     context: Context,
@@ -56,69 +67,263 @@ class GeckoEngine(
 
     lateinit var runtime: GeckoRuntime
         private set
-    lateinit var session: GeckoSession
-        private set
 
+    private val sessions = mutableMapOf<Long, GeckoSession>()
     private var nativePort: WebExtension.Port? = null
     private var started = false
 
-    fun start() {
+    fun sessionFor(tabId: Long): GeckoSession? = sessions[tabId]
+    val activeSession: GeckoSession?
+        get() = sessions[_state.value.tabsState.activeTabId]
+
+    fun start(level: SecurityLevel = SecurityLevel.STANDARD) {
         if (started) return
         started = true
+        _state.update { it.copy(securityLevel = level) }
 
-        // 1. Write proxy/hardening prefs before the runtime exists,
-        //    so they apply before any possible load.
+        // Prefs before runtime creation, so they apply before loads.
         val configFile = File(appContext.filesDir, "geckoview-config.yaml")
-        configFile.writeText(GeckoPrefs.renderConfigYaml())
+        configFile.writeText(
+            GeckoPrefs.renderConfigYaml(GeckoPrefs.prefs(level = level)),
+        )
+
+        val contentBlocking = ContentBlocking.Settings.Builder()
+            .antiTracking(ContentBlocking.AntiTracking.STRICT)
+            .cookieBehavior(
+                ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
+            )
+            .cookieBehaviorPrivateMode(
+                ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
+            )
+            .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
+            // Safe Browsing lookups leak browsing activity: off.
+            .safeBrowsing(ContentBlocking.SafeBrowsing.NONE)
+            .queryParameterStrippingEnabled(true)
+            .queryParameterStrippingPrivateBrowsingEnabled(true)
+            .cookiePurging(true)
+            .build()
 
         val settings = GeckoRuntimeSettings.Builder()
             .configFilePath(configFile.absolutePath)
             .aboutConfigEnabled(false)
             .remoteDebuggingEnabled(false)
-            .javaScriptEnabled(true)
+            .javaScriptEnabled(true) // per-session/level policy gates JS
+            .webFontsEnabled(level.downloadableFonts)
             .loginAutofillEnabled(false)
+            .globalPrivacyControlEnabled(true)
+            .fissionEnabled(true)
+            .locales(arrayOf("en-US"))
+            .contentBlocking(contentBlocking)
             .build()
         runtime = GeckoRuntime.create(appContext, settings)
 
-        // 2. Re-assert + verify critical proxy prefs (experimental
-        //    API in GeckoView 162; see GeckoPrefs).
-        assertAndVerifyProxyPrefs()
+        assertAndVerifyPrefs(GeckoPrefs.criticalProxyPrefs, level) { ok ->
+            _state.update { it.copy(proxyPrefsVerified = ok) }
+        }
 
-        // 3. Private-mode session: no history, isolated storage.
-        session = GeckoSession(
-            GeckoSessionSettings.Builder()
-                .usePrivateMode(true)
-                .useTrackingProtection(true)
-                .allowJavascript(true)
-                .build(),
-        )
-        session.navigationDelegate = navigationDelegate
-        session.progressDelegate = progressDelegate
-        session.contentDelegate = contentDelegate
-        session.open(runtime)
-        session.loadUri("about:blank")
-
-        // 4. Built-in bridge extension (media sniffing, script proof).
+        openSessionFor(_state.value.tabsState.activeTabId)
         installBridgeExtension()
     }
 
-    fun load(url: String) {
-        if (!::session.isInitialized) return
-        if (!isTorReady() && url != "about:blank") {
-            _state.update { it.copy(lastError = "Blocked: Tor is not connected yet") }
+    // --- Tabs -------------------------------------------------------
+
+    fun newTab(url: String? = null) {
+        _state.update { it.copy(tabsState = it.tabsState.newTab(url ?: "about:blank")) }
+        val tab = _state.value.activeTab
+        openSessionFor(tab.id)
+        setActiveSession(tab.id)
+        if (url != null) loadInTab(tab.id, url)
+    }
+
+    fun selectTab(id: Long) {
+        if (sessions[id] == null) openSessionFor(id)
+        _state.update { it.copy(tabsState = it.tabsState.selectTab(id)) }
+        setActiveSession(id)
+    }
+
+    fun closeTab(id: Long) {
+        sessions.remove(id)?.let { session ->
+            runCatching { session.stop() }
+            runCatching { session.close() }
+        }
+        _state.update { it.copy(tabsState = it.tabsState.closeTab(id)) }
+        val active = _state.value.activeTab
+        if (sessions[active.id] == null) openSessionFor(active.id)
+        setActiveSession(active.id)
+    }
+
+    private fun setActiveSession(activeId: Long) {
+        sessions.forEach { (id, session) ->
+            runCatching { session.setActive(id == activeId) }
+        }
+    }
+
+    private fun openSessionFor(tabId: Long): GeckoSession {
+        sessions[tabId]?.let { return it }
+        val level = _state.value.securityLevel
+        val session = GeckoSession(
+            GeckoSessionSettings.Builder()
+                .usePrivateMode(true)
+                .useTrackingProtection(true)
+                .allowJavascript(level != SecurityLevel.SAFEST)
+                .suspendMediaWhenInactive(true)
+                .build(),
+        )
+        session.navigationDelegate = navigationDelegate(tabId)
+        session.progressDelegate = progressDelegate(tabId)
+        session.contentDelegate = contentDelegate(tabId)
+        session.permissionDelegate = permissionDelegate
+        sessions[tabId] = session
+        if (::runtime.isInitialized) {
+            session.open(runtime)
+            session.loadUri("about:blank")
+        }
+        return session
+    }
+
+    // --- Navigation -------------------------------------------------
+
+    fun load(url: String) = loadInTab(_state.value.tabsState.activeTabId, url)
+
+    fun loadInTab(tabId: Long, url: String) {
+        val session = sessions[tabId] ?: openSessionFor(tabId)
+        if (!isTorReady() && !url.startsWith("about:")) {
+            updateTab(tabId) {
+                it.copy(lastError = "Blocked: Tor is not connected yet")
+            }
             return
         }
+        // Per-load JS policy for direct loads (extension blocks
+        // script requests for link-click navigations at Safer).
+        session.settings.allowJavascript =
+            _state.value.securityLevel.javascriptAllowed(url)
         session.loadUri(url)
     }
 
-    fun goBack() = if (::session.isInitialized) session.goBack() else Unit
-    fun goForward() = if (::session.isInitialized) session.goForward() else Unit
-    fun reload() = if (::session.isInitialized) session.reload() else Unit
-    fun stop() = if (::session.isInitialized) session.stop() else Unit
+    fun goBack() = activeSession?.goBack() ?: Unit
+    fun goForward() = activeSession?.goForward() ?: Unit
+    fun reload() = activeSession?.reload() ?: Unit
+    fun stop() = activeSession?.stop() ?: Unit
 
-    fun clearDetectedMedia() = _state.update { it.copy(detectedMedia = emptyList()) }
+    fun setDesktopMode(enabled: Boolean) {
+        val tab = _state.value.activeTab
+        val session = activeSession ?: return
+        session.settings.userAgentMode = if (enabled) {
+            GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+        } else {
+            GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        }
+        session.settings.viewportMode = if (enabled) {
+            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+        } else {
+            GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        }
+        updateTab(tab.id) { it.copy(desktopMode = enabled) }
+        if (tab.url != "about:blank") session.reload()
+    }
 
-    /** Asks the bridge extension to prove dynamic script injection. */
+    // --- Find in page -----------------------------------------------
+
+    fun findInPage(query: String, forward: Boolean = true) {
+        val tab = _state.value.activeTab
+        val session = activeSession ?: return
+        if (query.isEmpty()) {
+            session.finder.clear()
+            updateTab(tab.id) {
+                it.copy(findCurrent = 0, findTotal = 0, findFound = null)
+            }
+            return
+        }
+        // Finder flags follow Gecko's convention (forward=1,
+        // backwards=2); SessionFinder.find(query, flags) verified in
+        // the 162 AAR, flag values are device-unproven.
+        val flags = if (forward) 1 else 2
+        session.finder.find(query, flags).accept(
+            { result ->
+                if (result != null) {
+                    updateTab(tab.id) {
+                        it.copy(
+                            findCurrent = result.current,
+                            findTotal = result.total,
+                            findFound = result.found,
+                        )
+                    }
+                }
+            },
+            { /* find failures are non-fatal UI state */ },
+        )
+    }
+
+    fun clearFind() {
+        val tab = _state.value.activeTab
+        activeSession?.finder?.clear()
+        updateTab(tab.id) {
+            it.copy(findCurrent = 0, findTotal = 0, findFound = null)
+        }
+    }
+
+    // --- Security level ---------------------------------------------
+
+    fun setSecurityLevel(level: SecurityLevel) {
+        _state.update { it.copy(securityLevel = level) }
+        if (!::runtime.isInitialized) return
+        assertAndVerifyPrefs(GeckoPrefs.securityLevelPrefs, level) { /* best effort */ }
+        sessions.values.forEach { session ->
+            session.settings.allowJavascript = level != SecurityLevel.SAFEST
+        }
+        sendPolicyToExtension(level)
+    }
+
+    private fun sendPolicyToExtension(level: SecurityLevel) {
+        nativePort?.postMessage(
+            JSONObject()
+                .put("type", "security-policy")
+                .put("level", level.id)
+                .put("mediaTapToPlay", level.mediaTapToPlay),
+        )
+    }
+
+    // --- New identity -------------------------------------------------
+
+    /**
+     * Clears cookies/storage/cache/permissions and resets all tabs.
+     * Caller coordinates NEWNYM; order is clear-then-NEWNYM-then-
+     * fresh tab so no old state rides the new circuits.
+     */
+    fun clearSiteDataAndResetTabs(onDone: () -> Unit = {}) {
+        sessions.values.forEach { session ->
+            runCatching { session.stop() }
+            runCatching { session.purgeHistory() }
+            runCatching { session.close() }
+        }
+        sessions.clear()
+        _state.update {
+            it.copy(
+                tabsState = it.tabsState.resetAll(),
+                contentScriptProofCount = 0,
+                userscriptProofReceived = false,
+                lastError = null,
+            )
+        }
+        val finish = {
+            openSessionFor(_state.value.activeTab.id)
+            setActiveSession(_state.value.activeTab.id)
+            onDone()
+        }
+        if (::runtime.isInitialized) {
+            runtime.storageController
+                .clearData(StorageController.ClearFlags.SITE_DATA)
+                .accept({ finish() }, { finish() })
+        } else {
+            finish()
+        }
+    }
+
+    fun clearDetectedMedia() {
+        val tab = _state.value.activeTab
+        updateTab(tab.id) { it.copy(detectedMedia = emptyList()) }
+    }
+
     fun requestUserscriptProof() {
         val port = nativePort
         if (port == null) {
@@ -128,14 +333,21 @@ class GeckoEngine(
         port.postMessage(JSONObject().put("type", "inject-proof"))
     }
 
-    // Kotlin @OptIn below is the real opt-in; the AndroidX lint
-    // detector does not recognize it for this Java marker annotation
-    // and reports UnsafeOptInUsageError anyway (CI 2027-01-01).
+    private fun updateTab(id: Long, transform: (TabState) -> TabState) {
+        _state.update { it.copy(tabsState = it.tabsState.updateTab(id, transform)) }
+    }
+
+    // --- Prefs assert/verify ------------------------------------------
+
     @SuppressLint("UnsafeOptInUsageError")
     @OptIn(ExperimentalGeckoViewApi::class)
-    private fun assertAndVerifyProxyPrefs() {
-        val prefs = GeckoPrefs.prefs()
-        val toSet = GeckoPrefs.criticalProxyPrefs.mapNotNull { key ->
+    private fun assertAndVerifyPrefs(
+        keys: List<String>,
+        level: SecurityLevel,
+        onVerified: (Boolean) -> Unit,
+    ) {
+        val prefs = GeckoPrefs.prefs(level = level)
+        val toSet = keys.mapNotNull { key ->
             when (val value = prefs[key]) {
                 is String -> GeckoPreferenceController.SetGeckoPreference.setStringPref(
                     key, value, GeckoPreferenceController.PREF_BRANCH_USER,
@@ -151,22 +363,21 @@ class GeckoEngine(
         }
         GeckoPreferenceController.setGeckoPrefs(toSet).accept(
             {
-                GeckoPreferenceController
-                    .getGeckoPrefs(GeckoPrefs.criticalProxyPrefs)
-                    .accept(
-                        { readBack ->
-                            val ok = readBack != null && readBack.all { pref ->
-                                pref.getValue()?.toString() ==
-                                    prefs[pref.pref]?.toString()
-                            }
-                            _state.update { it.copy(proxyPrefsVerified = ok) }
-                        },
-                        { _state.update { s -> s.copy(proxyPrefsVerified = false) } },
-                    )
+                GeckoPreferenceController.getGeckoPrefs(keys).accept(
+                    { readBack ->
+                        val ok = readBack != null && readBack.all { pref ->
+                            pref.getValue()?.toString() == prefs[pref.pref]?.toString()
+                        }
+                        onVerified(ok)
+                    },
+                    { onVerified(false) },
+                )
             },
-            { _state.update { s -> s.copy(proxyPrefsVerified = false) } },
+            { onVerified(false) },
         )
     }
+
+    // --- Bridge extension ---------------------------------------------
 
     private fun installBridgeExtension() {
         runtime.webExtensionController
@@ -229,6 +440,7 @@ class GeckoEngine(
                 }
             })
             port.postMessage(JSONObject().put("type", "ping"))
+            sendPolicyToExtension(_state.value.securityLevel)
         }
     }
 
@@ -237,90 +449,166 @@ class GeckoEngine(
         val mimeType = json.optString("mimeType").takeIf { it.isNotEmpty() }
         val kind = MediaClassifier.classify(url, mimeType)
         if (kind == MediaKind.UNKNOWN) return
+        val pageUrl = json.optString("pageUrl").takeIf { it.isNotEmpty() }
+        // Extension tab ids don't map to Makoa tab ids; attribute by
+        // page URL when possible, else the active tab (Phase 2
+        // refines this with a per-session token).
+        val tabId = _state.value.tabsState.tabs
+            .firstOrNull { pageUrl != null && it.url == pageUrl }?.id
+            ?: _state.value.tabsState.activeTabId
         val detected = DetectedMedia(
             url = url,
             kind = kind,
             mimeType = mimeType,
             contentLength = json.optLong("contentLength", -1L).takeIf { it >= 0 },
-            pageUrl = json.optString("pageUrl").takeIf { it.isNotEmpty() },
+            pageUrl = pageUrl,
         )
-        _state.update { state ->
-            if (state.detectedMedia.any { it.url == url }) {
-                state
+        updateTab(tabId) { tab ->
+            if (tab.detectedMedia.any { it.url == url }) {
+                tab
             } else {
-                state.copy(detectedMedia = state.detectedMedia + detected)
+                tab.copy(detectedMedia = tab.detectedMedia + detected)
             }
         }
     }
 
-    private val navigationDelegate = object : GeckoSession.NavigationDelegate {
-        override fun onLocationChange(
+    // --- Delegates ------------------------------------------------------
+
+    /** Deny-by-default: geo, notifications, storage, XR, autoplay,
+     *  EME, tracking, local network/device, camera/mic. */
+    private val permissionDelegate = object : GeckoSession.PermissionDelegate {
+        override fun onContentPermissionRequest(
             session: GeckoSession,
-            url: String?,
-            perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
-            hasUserGesture: Boolean,
+            perm: GeckoSession.PermissionDelegate.ContentPermission,
+        ): GeckoResult<Int> =
+            GeckoResult.fromValue(
+                GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY,
+            )
+
+        override fun onMediaPermissionRequest(
+            session: GeckoSession,
+            uri: String,
+            video: Array<GeckoSession.PermissionDelegate.MediaSource>?,
+            audio: Array<GeckoSession.PermissionDelegate.MediaSource>?,
+            callback: GeckoSession.PermissionDelegate.MediaCallback,
         ) {
-            if (url != null) {
-                _state.update { it.copy(currentUrl = url) }
-            }
+            callback.reject()
         }
 
-        override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
-            _state.update { it.copy(canGoBack = canGoBack) }
-        }
-
-        override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
-            _state.update { it.copy(canGoForward = canGoForward) }
-        }
-
-        override fun onLoadRequest(
+        override fun onAndroidPermissionsRequest(
             session: GeckoSession,
-            request: GeckoSession.NavigationDelegate.LoadRequest,
-        ): GeckoResult<AllowOrDeny> {
-            // Fail closed: nothing loads until Tor circuits are up.
-            val allowed = isTorReady() ||
-                request.uri == "about:blank" ||
-                request.uri.startsWith("about:")
-            if (!allowed) {
-                _state.update {
-                    it.copy(lastError = "Blocked load until Tor is connected")
+            permissions: Array<String>?,
+            callback: GeckoSession.PermissionDelegate.Callback,
+        ) {
+            callback.reject()
+        }
+    }
+
+    private fun navigationDelegate(tabId: Long) =
+        object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean,
+            ) {
+                if (url != null) {
+                    updateTab(tabId) {
+                        // New page: stale media/find state does not carry.
+                        if (it.url != url) {
+                            it.copy(
+                                url = url,
+                                detectedMedia = emptyList(),
+                                findCurrent = 0,
+                                findTotal = 0,
+                                findFound = null,
+                                lastError = null,
+                            )
+                        } else {
+                            it.copy(url = url)
+                        }
+                    }
                 }
             }
-            return if (allowed) GeckoResult.allow() else GeckoResult.deny()
+
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                updateTab(tabId) { it.copy(canGoBack = canGoBack) }
+            }
+
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+                updateTab(tabId) { it.copy(canGoForward = canGoForward) }
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest,
+            ): GeckoResult<AllowOrDeny> {
+                val allowed = isTorReady() || request.uri.startsWith("about:")
+                if (!allowed) {
+                    updateTab(tabId) {
+                        it.copy(lastError = "Blocked load until Tor is connected")
+                    }
+                }
+                return if (allowed) GeckoResult.allow() else GeckoResult.deny()
+            }
+
+            override fun onNewSession(
+                session: GeckoSession,
+                uri: String,
+            ): GeckoResult<GeckoSession>? {
+                if (!isTorReady()) return null // deny: fail closed
+                // Window-open becomes a new Makoa tab.
+                _state.update {
+                    it.copy(tabsState = it.tabsState.newTab(uri))
+                }
+                val tab = _state.value.activeTab
+                val newSession = openSessionFor(tab.id)
+                setActiveSession(tab.id)
+                return GeckoResult.fromValue(newSession)
+            }
+
+            override fun onLoadError(
+                session: GeckoSession,
+                uri: String?,
+                error: org.mozilla.geckoview.WebRequestError,
+            ): GeckoResult<String>? {
+                updateTab(tabId) {
+                    it.copy(
+                        progress = 100,
+                        lastError = "Page failed to load (code ${error.code})",
+                    )
+                }
+                return null
+            }
         }
 
-        override fun onLoadError(
-            session: GeckoSession,
-            uri: String?,
-            error: org.mozilla.geckoview.WebRequestError,
-        ): GeckoResult<String>? {
-            // Never surface the failing URL in UI/logs (redaction rule
-            // applies to diagnostics; the address bar already shows
-            // what the user typed).
-            _state.update { it.copy(lastError = "Page failed to load (code ${error.code})") }
-            return null
-        }
-    }
+    private fun progressDelegate(tabId: Long) =
+        object : GeckoSession.ProgressDelegate {
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                updateTab(tabId) { it.copy(progress = progress) }
+            }
 
-    private val progressDelegate = object : GeckoSession.ProgressDelegate {
-        override fun onProgressChange(session: GeckoSession, progress: Int) {
-            _state.update { it.copy(progress = progress) }
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                updateTab(tabId) { it.copy(progress = 100) }
+            }
         }
 
-        override fun onPageStop(session: GeckoSession, success: Boolean) {
-            _state.update { it.copy(progress = 100) }
-        }
-    }
+    private fun contentDelegate(tabId: Long) =
+        object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                updateTab(tabId) { it.copy(title = title.orEmpty()) }
+            }
 
-    private val contentDelegate = object : GeckoSession.ContentDelegate {
-        override fun onTitleChange(session: GeckoSession, title: String?) {
-            _state.update { it.copy(title = title.orEmpty()) }
-        }
+            override fun onCrash(session: GeckoSession) {
+                updateTab(tabId) {
+                    it.copy(progress = 100, lastError = "Page process crashed")
+                }
+            }
 
-        override fun onCrash(session: GeckoSession) {
-            _state.update { it.copy(lastError = "Page process crashed") }
+            override fun onCloseRequest(session: GeckoSession) {
+                closeTab(tabId)
+            }
         }
-    }
 
     companion object {
         const val EXTENSION_URI = "resource://android/assets/extensions/makoa-bridge/"

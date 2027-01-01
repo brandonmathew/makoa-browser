@@ -1,0 +1,303 @@
+package com.makoa.browser.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import com.makoa.browser.gecko.BrowserState
+import com.makoa.browser.settings.AppSettings
+import com.makoa.browser.settings.SecurityLevel
+import com.makoa.browser.tor.BridgeParser
+import com.makoa.browser.tor.BridgeTransport
+import com.makoa.browser.tor.TorState
+import com.makoa.browser.ui.theme.MakoaSpacing
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    settings: AppSettings,
+    torState: TorState,
+    browserState: BrowserState,
+    onBack: () -> Unit,
+    onSecurityLevel: (SecurityLevel) -> Unit,
+    onSaveBridges: (enabled: Boolean, transport: BridgeTransport, lines: String) -> Unit,
+    onRestartTor: () -> Unit,
+    onNewIdentity: () -> Unit,
+    onUserscriptProof: () -> Unit,
+) {
+    var bridgesEnabled by remember(settings.bridgesEnabled) {
+        mutableStateOf(settings.bridgesEnabled)
+    }
+    var transport by remember(settings.bridgeTransport) {
+        mutableStateOf(settings.bridgeTransport)
+    }
+    var bridgeLines by remember(settings.bridgeLinesText) {
+        mutableStateOf(settings.bridgeLinesText)
+    }
+    val parsed = remember(bridgeLines) { BridgeParser.parse(bridgeLines) }
+    val selectionErrors = remember(transport, parsed) {
+        BridgeParser.validateSelection(transport, parsed)
+    }
+    val bridgesValid = !bridgesEnabled ||
+        (parsed.isValid && parsed.lines.isNotEmpty() && selectionErrors.isEmpty())
+
+    MakoaScreen(title = "Settings", onBack = onBack) {
+        SectionTitle("Security level")
+        SecurityLevel.entries.forEach { level ->
+            val selected = settings.securityLevel == level
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSecurityLevel(level) },
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(
+                        horizontal = MakoaSpacing.sm,
+                        vertical = MakoaSpacing.sm,
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = selected,
+                        onClick = { onSecurityLevel(level) },
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = level.label,
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = level.summary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(MakoaSpacing.sm))
+        }
+        Text(
+            text = "Level changes apply to new page loads. Reload a " +
+                "page to apply them there. Userscripts and the scraper " +
+                "require Standard on their sites.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Spacer(Modifier.height(MakoaSpacing.lg))
+        SectionTitle("Tor bridges")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Use bridges",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = "For networks that block Tor. Off by default. " +
+                        "Saving restarts the Tor connection.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = bridgesEnabled,
+                onCheckedChange = { bridgesEnabled = it },
+            )
+        }
+        Spacer(Modifier.height(MakoaSpacing.sm))
+        Text(
+            text = "Transport",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(MakoaSpacing.xs))
+        FlowRow {
+            BridgeTransport.entries.forEach { option ->
+                FilterChip(
+                    selected = transport == option,
+                    onClick = { transport = option },
+                    label = { Text(option.label, maxLines = 1) },
+                    modifier = Modifier.padding(end = MakoaSpacing.sm),
+                )
+            }
+        }
+        Spacer(Modifier.height(MakoaSpacing.sm))
+        OutlinedTextField(
+            value = bridgeLines,
+            onValueChange = { bridgeLines = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Bridge lines, one per line") },
+            placeholder = {
+                Text(
+                    "obfs4 192.0.2.1:443 FINGERPRINT cert=… iat-mode=0",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            minLines = 3,
+            maxLines = 6,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                fontFamily = FontFamily.Monospace,
+            ),
+            isError = bridgesEnabled && !bridgesValid,
+            supportingText = {
+                val message = when {
+                    !bridgesEnabled -> "Bridge lines stay on this device only."
+                    parsed.errors.isNotEmpty() -> parsed.errors.first()
+                    parsed.lines.isEmpty() -> "Paste at least one bridge line."
+                    selectionErrors.isNotEmpty() -> selectionErrors.first()
+                    else -> "${parsed.lines.size} bridge line(s) ready."
+                }
+                Text(message)
+            },
+        )
+        Spacer(Modifier.height(MakoaSpacing.sm))
+        Button(
+            onClick = { onSaveBridges(bridgesEnabled, transport, bridgeLines) },
+            enabled = bridgesValid,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Save bridges and restart Tor")
+        }
+
+        Spacer(Modifier.height(MakoaSpacing.lg))
+        SectionTitle("Tor connection")
+        TorStatusPill(torState)
+        Spacer(Modifier.height(MakoaSpacing.sm))
+        Row(modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onRestartTor,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Restart Tor", maxLines = 1)
+            }
+            Spacer(Modifier.size(MakoaSpacing.sm))
+            Button(
+                onClick = onNewIdentity,
+                enabled = torState is TorState.On,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("New identity", maxLines = 1)
+            }
+        }
+        Spacer(Modifier.height(MakoaSpacing.xs))
+        Text(
+            text = "New identity gets fresh Tor circuits and clears " +
+                "cookies, site storage, cache, and all tabs.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Spacer(Modifier.height(MakoaSpacing.lg))
+        SectionTitle("Diagnostics")
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+            ),
+        ) {
+            Column(modifier = Modifier.padding(MakoaSpacing.md)) {
+                DiagnosticRow(
+                    "Proxy prefs verified",
+                    when (browserState.proxyPrefsVerified) {
+                        true -> "yes"
+                        false -> "NO — browsing blocked"
+                        null -> "checking…"
+                    },
+                )
+                DiagnosticRow(
+                    "Bridge extension",
+                    if (browserState.extensionReady) "installed" else "not ready",
+                )
+                DiagnosticRow(
+                    "Content-script pages",
+                    browserState.contentScriptProofCount.toString(),
+                )
+                DiagnosticRow(
+                    "Security level",
+                    browserState.securityLevel.label,
+                )
+                DiagnosticRow(
+                    "Open tabs",
+                    browserState.tabsState.tabs.size.toString(),
+                )
+                if (browserState.lastError != null) {
+                    DiagnosticRow("Last error", browserState.lastError)
+                }
+                Spacer(Modifier.height(MakoaSpacing.sm))
+                OutlinedButton(
+                    onClick = onUserscriptProof,
+                    enabled = torState is TorState.On && browserState.extensionReady,
+                ) {
+                    Text("Run script injection proof", maxLines = 1)
+                }
+            }
+        }
+        Spacer(Modifier.height(MakoaSpacing.md))
+        Text(
+            text = "Crash logs are redacted (no URLs or onion " +
+                "addresses) and stored in the app's external files " +
+                "directory. Phase 1 core — media downloads, " +
+                "userscripts, and the scraper are later phases.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun DiagnosticRow(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    Spacer(Modifier.height(MakoaSpacing.xs))
+}

@@ -3,15 +3,17 @@
 A custom Android Tor browser built on GeckoView, with built-in
 userscripts, media detection, and a configurable site scraper.
 
-**Status: Phase 0 spike. This is not a usable browser yet.** The
-current code proves the risky foundations — Tor bootstrap with
-fail-closed browsing, GeckoView proxy/hardening prefs, a built-in
-WebExtension bridge for media sniffing and script injection, crash
-handling with redacted logs, and screenshot QA at the target
-device profile. Tabs, bookmarks, downloads, the script editor, and
-the scraper are later phases. See [docs/PLAN.md](docs/PLAN.md) for
-the full plan and [docs/PHASE0.md](docs/PHASE0.md) for what Phase 0
-verified, what it pinned, and what is still unproven.
+**Status: Phase 1 core. This is not a finished browser yet.**
+Tabs, bookmarks, Tor status/bridges/new-identity, security
+levels, and hardening are implemented; media downloading,
+userscripts, and the scraper are later phases. CI proves
+compile/tests/screenshots only — Tor/Gecko/device behavior is
+still unproven until an on-device run. See
+[docs/PLAN.md](docs/PLAN.md) for the full plan,
+[docs/PHASE0.md](docs/PHASE0.md) and
+[docs/PHASE1.md](docs/PHASE1.md) for phase findings, and
+[docs/HARDENING.md](docs/HARDENING.md) for the Tor Browser
+parity checklist with honest gaps.
 
 ## Anonymity caveat (read this)
 
@@ -52,7 +54,7 @@ Requires JDK 17 and Android SDK platform 37 / build-tools 36.0.0
 minSdk 26 (GeckoView floor), package `com.makoa.browser`,
 Kotlin + Jetpack Compose, follow-system light/dark theme.
 
-Release signing is not set up yet: Phase 0 is debug-signed only,
+Release signing is not set up yet: builds are debug-signed only,
 and the stable keystore decision is still open (docs/PHASE0.md).
 
 ## License
