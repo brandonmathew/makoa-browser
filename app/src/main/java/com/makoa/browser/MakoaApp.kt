@@ -14,8 +14,12 @@ import com.makoa.browser.scraper.ScraperController
 import com.makoa.browser.scraper.ScraperDatabase
 import com.makoa.browser.scraper.ScraperRepository
 import com.makoa.browser.settings.SettingsRepository
+import com.makoa.browser.userscripts.UserscriptDatabase
+import com.makoa.browser.userscripts.UserscriptEngine
+import com.makoa.browser.userscripts.UserscriptRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.makoa.browser.tor.TorConfig
 import com.makoa.browser.tor.TorController
 
@@ -36,6 +40,10 @@ class MakoaApp : Application() {
     lateinit var scraperRepository: ScraperRepository
         private set
     lateinit var scraperController: ScraperController
+        private set
+    lateinit var userscriptRepository: UserscriptRepository
+        private set
+    lateinit var userscriptEngine: UserscriptEngine
         private set
 
     override fun onCreate() {
@@ -114,5 +122,49 @@ class MakoaApp : Application() {
                 }
             },
         )
+
+        val scriptDb = UserscriptDatabase.get(this)
+        userscriptRepository = UserscriptRepository(
+            scriptDb.scriptDao(),
+            scriptDb.storageDao(),
+            scriptDb.permissionDao(),
+            scriptDb.requireDao(),
+            scriptDb.consoleDao(),
+        )
+        userscriptEngine = UserscriptEngine(
+            context = this,
+            repository = userscriptRepository,
+            gecko = geckoEngine,
+            downloads = downloadEngine,
+            isTorReady = { torController.state.value.isReady },
+            socksPort = { TorConfig.SOCKS_PORT },
+            rotateIdentity = {
+                val cleared = CompletableDeferred<Unit>()
+                geckoEngine.clearSiteDataAndResetTabs {
+                    cleared.complete(Unit)
+                }
+                cleared.await()
+                torController.newIdentity()
+                var waitedMs = 0
+                while (!torController.state.value.isReady &&
+                    waitedMs < 60_000
+                ) {
+                    delay(500)
+                    waitedMs += 500
+                }
+            },
+        )
+        geckoEngine.onUserscriptError = { scriptId, message ->
+            kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.Dispatchers.IO,
+            ).launch {
+                runCatching {
+                    userscriptRepository.appendConsole(
+                        scriptId, "error", message,
+                    )
+                }
+            }
+        }
+        userscriptEngine.start()
     }
 }

@@ -44,6 +44,12 @@ data class BrowserState(
      * level Standard while a crawl/dry-run/auto-detect is active.
      */
     val scraperStandardOverride: Boolean = false,
+    /**
+     * An enabled userscript matches the active tab: Standard is
+     * required for that site, visibly (shell pill), while the
+     * global level setting stays untouched.
+     */
+    val userscriptStandardOverride: Boolean = false,
     val extensionReady: Boolean = false,
     val contentScriptProofCount: Int = 0,
     val userscriptProofReceived: Boolean = false,
@@ -53,7 +59,9 @@ data class BrowserState(
 ) {
     val activeTab: TabState get() = tabsState.activeTab
     val effectiveSecurityLevel: SecurityLevel
-        get() = if (scraperStandardOverride) {
+        get() = if (scraperStandardOverride ||
+            userscriptStandardOverride
+        ) {
             SecurityLevel.STANDARD
         } else {
             securityLevel
@@ -86,6 +94,32 @@ class GeckoEngine(
         contentLength: Long,
     ) -> Unit = { _, _, _, _ -> },
 ) {
+    /**
+     * Userscript engine hooks, set by MakoaApp after construction
+     * (avoids a constructor cycle). GM calls arrive ONLY here, on
+     * the bridge background script's native port — content-script
+     * native messages can never reach the GM handler, which is
+     * the native half of the authentication boundary.
+     */
+    var onExtensionPortMessage: ((JSONObject) -> Unit)? = null
+    var onExtensionPortConnected: (() -> Unit)? = null
+
+    /** True when an enabled userscript matches [url]. */
+    var userscriptMatcher: ((String) -> Boolean)? = null
+
+    /** Active-tab URL changed (userscript override recompute). */
+    var onActiveUrlChanged: ((String) -> Unit)? = null
+
+    /** Injection failure reported by the bridge background. */
+    var onUserscriptError: ((Long, String) -> Unit)? = null
+
+    /** Sends a command to the bridge background script. */
+    fun sendToExtension(message: JSONObject): Boolean {
+        val port = nativePort ?: return false
+        return runCatching { port.postMessage(message) }.isSuccess
+    }
+
+    val extensionPortConnected: Boolean get() = nativePort != null
     private val appContext = context.applicationContext
 
     private val _state = MutableStateFlow(BrowserState())
@@ -163,6 +197,20 @@ class GeckoEngine(
         if (url != null) loadInTab(tab.id, url)
     }
 
+    /** GM_openInTab with active=false: tab opens behind current. */
+    fun newBackgroundTab(url: String): Long {
+        val before = _state.value.tabsState
+        _state.update {
+            it.copy(tabsState = it.tabsState.newBackgroundTab(url))
+        }
+        val tab = _state.value.tabsState.tabs.last()
+        check(tab.id != before.activeTabId || before.tabs.size == 1)
+        openSessionFor(tab.id)
+        setActiveSession(_state.value.tabsState.activeTabId)
+        loadInTab(tab.id, url)
+        return tab.id
+    }
+
     fun selectTab(id: Long) {
         if (sessions[id] == null) openSessionFor(id)
         _state.update { it.copy(tabsState = it.tabsState.selectTab(id)) }
@@ -223,7 +271,10 @@ class GeckoEngine(
         }
         // Per-load JS policy for direct loads (extension blocks
         // script requests for link-click navigations at Safer).
-        session.settings.allowJavascript =
+        // A userscript-matched site requires Standard: JS stays on
+        // for that load, visibly, global level untouched.
+        val scriptSite = userscriptMatcher?.invoke(url) == true
+        session.settings.allowJavascript = scriptSite ||
             _state.value.effectiveSecurityLevel.javascriptAllowed(url)
         session.loadUri(url)
     }
@@ -308,6 +359,17 @@ class GeckoEngine(
      */
     fun setScraperStandardOverride(enabled: Boolean) {
         _state.update { it.copy(scraperStandardOverride = enabled) }
+        applyEffectiveSecurityLevel()
+    }
+
+    /**
+     * Userscript Standard override for the active tab. Same rule
+     * as the scraper override: effective level becomes Standard,
+     * shell pill shows it, global setting never changes silently.
+     */
+    fun setUserscriptStandardOverride(enabled: Boolean) {
+        if (_state.value.userscriptStandardOverride == enabled) return
+        _state.update { it.copy(userscriptStandardOverride = enabled) }
         applyEffectiveSecurityLevel()
     }
 
@@ -396,12 +458,35 @@ class GeckoEngine(
         )
     }
 
+    /** Match regexes of enabled userscripts, for the extension's
+     *  script-policy exemption on script sites. Set by the
+     *  userscript engine; empty means no exemption. */
+    var userscriptOverrideRegexes: List<String> = emptyList()
+
+    fun resendSecurityPolicy() =
+        sendPolicyToExtension(_state.value.effectiveSecurityLevel)
+
     private fun sendPolicyToExtension(level: SecurityLevel) {
         nativePort?.postMessage(
             JSONObject()
                 .put("type", "security-policy")
-                .put("level", level.id)
-                .put("mediaTapToPlay", level.mediaTapToPlay),
+                // Global level, not effective: the extension
+                // exempts script/scraper sites itself via the
+                // override regexes + its script registry, so other
+                // sites keep the user's chosen level.
+                .put("level", _state.value.securityLevel.id)
+                .put(
+                    "mediaTapToPlay",
+                    _state.value.securityLevel.mediaTapToPlay,
+                )
+                .put(
+                    "standardOverrideRegexes",
+                    JSONArray(userscriptOverrideRegexes),
+                )
+                .put(
+                    "scraperOverride",
+                    _state.value.scraperStandardOverride,
+                ),
         )
     }
 
@@ -539,6 +624,14 @@ class GeckoEngine(
                     it.copy(userscriptProofReceived = true)
                 }
                 "page-snapshot", "page-snapshot-error" -> onPageSnapshot(json)
+                // GM calls from a content script are never honored:
+                // only the background port may assert script
+                // identity. Dropping them here is the point.
+                "gm-call", "gm-abort" -> Unit
+                "userscript-error" -> onUserscriptError?.invoke(
+                    json.optLong("scriptId", -1L),
+                    json.optString("message"),
+                )
             }
             return GeckoResult.fromValue(true)
         }
@@ -555,6 +648,10 @@ class GeckoEngine(
                                     json.optString("error"),
                             )
                         }
+                        // GM calls and script console/menu traffic:
+                        // only ever accepted on this background port.
+                        "gm-call", "gm-abort" ->
+                            onExtensionPortMessage?.invoke(json)
                     }
                 }
 
@@ -564,6 +661,7 @@ class GeckoEngine(
             })
             port.postMessage(JSONObject().put("type", "ping"))
             sendPolicyToExtension(_state.value.effectiveSecurityLevel)
+            onExtensionPortConnected?.invoke()
         }
     }
 
@@ -661,6 +759,9 @@ class GeckoEngine(
                 hasUserGesture: Boolean,
             ) {
                 if (url != null) {
+                    if (tabId == _state.value.tabsState.activeTabId) {
+                        onActiveUrlChanged?.invoke(url)
+                    }
                     updateTab(tabId) {
                         // New page: stale media/find state does not carry.
                         if (it.url != url) {

@@ -3,18 +3,22 @@
 A custom Android Tor browser built on GeckoView, with built-in
 userscripts, media detection, and a configurable site scraper.
 
-**Status: Phase 3 scraper. This is not a finished browser yet.**
+**Status: Phase 4 userscripts. This is not a finished browser yet.**
 Tabs, bookmarks, Tor status/bridges/new-identity, security
 levels, hardening, media detection, Tor-only downloading
-(direct + HLS), and the built-in scraper (saved site configs,
-auto-detect, dry run, sequential crawl with identity rotation)
-are implemented; userscripts are Phase 4. CI proves compile/tests/screenshots only —
+(direct + HLS), the built-in scraper (saved site configs,
+auto-detect, dry run, sequential crawl with identity rotation),
+and Tampermonkey-style userscripts (metadata/match patterns,
+GM APIs, manager + code editor, Tor-only install/update with
+review) are implemented; Phase 5 is polish/QA/release. CI
+proves compile/tests/screenshots only —
 Tor/Gecko/device behavior is still unproven until an on-device
 run. See [docs/PLAN.md](docs/PLAN.md) for the full plan,
 [docs/PHASE0.md](docs/PHASE0.md),
 [docs/PHASE1.md](docs/PHASE1.md), and
 [docs/PHASE2.md](docs/PHASE2.md), and
-[docs/PHASE3.md](docs/PHASE3.md) for phase findings, and
+[docs/PHASE3.md](docs/PHASE3.md), and
+[docs/PHASE4.md](docs/PHASE4.md) for phase findings, and
 [docs/HARDENING.md](docs/HARDENING.md) for the Tor Browser
 parity checklist with honest gaps.
 

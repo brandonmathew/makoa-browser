@@ -10,6 +10,8 @@
     <!-- Keep a crawl/download alive while the screen is on. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- GM_notification; runtime-granted, permission-gated per script. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".MakoaApp"

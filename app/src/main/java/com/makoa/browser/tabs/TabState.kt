@@ -54,6 +54,12 @@ data class TabsState(
         )
     }
 
+    /** New tab behind the active one (GM_openInTab active=false). */
+    fun newBackgroundTab(url: String): TabsState = copy(
+        tabs = tabs + TabState(id = nextTabId, url = url),
+        nextTabId = nextTabId + 1,
+    )
+
     fun selectTab(id: Long): TabsState =
         if (tabs.any { it.id == id }) copy(activeTabId = id) else this
 

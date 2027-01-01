@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
@@ -97,6 +98,11 @@ fun MakoaShell(
     onOpenMediaUrl: (com.makoa.browser.media.DetectedMedia) -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     onOpenScraper: () -> Unit = {},
+    onOpenScripts: () -> Unit = {},
+    scriptMenuCommands: List<com.makoa.browser.userscripts
+        .ScriptMenuCommand> = emptyList(),
+    onScriptMenuCommand: (com.makoa.browser.userscripts
+        .ScriptMenuCommand) -> Unit = {},
     geckoSession: GeckoSession? = null,
     initialFindVisible: Boolean = false,
     initialMediaVisible: Boolean = false,
@@ -129,7 +135,8 @@ fun MakoaShell(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TorStatusPill(torState)
-                    if (browserState.scraperStandardOverride &&
+                    if ((browserState.scraperStandardOverride ||
+                            browserState.userscriptStandardOverride) &&
                         browserState.securityLevel != SecurityLevel.STANDARD
                     ) {
                         Spacer(Modifier.size(MakoaSpacing.sm))
@@ -138,7 +145,16 @@ fun MakoaShell(
                             color = MaterialTheme.colorScheme.secondaryContainer,
                         ) {
                             Text(
-                                text = "Standard (scraper)",
+                                text = when {
+                                    browserState.scraperStandardOverride &&
+                                        browserState
+                                            .userscriptStandardOverride ->
+                                        "Standard (scraper+script)"
+                                    browserState
+                                        .userscriptStandardOverride ->
+                                        "Standard (script)"
+                                    else -> "Standard (scraper)"
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(
@@ -272,6 +288,41 @@ fun MakoaShell(
                                     onOpenScraper()
                                 },
                             )
+                            DropdownMenuItem(
+                                text = { Text("Userscripts") },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Edit, contentDescription = null)
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    onOpenScripts()
+                                },
+                            )
+                            if (scriptMenuCommands.isNotEmpty()) {
+                                HorizontalDivider()
+                                scriptMenuCommands.forEach { command ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                command.label,
+                                                maxLines = 1,
+                                                overflow =
+                                                    TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.PlayArrow,
+                                                contentDescription = null,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onScriptMenuCommand(command)
+                                        },
+                                    )
+                                }
+                            }
                             DropdownMenuItem(
                                 text = { Text("Find in page") },
                                 leadingIcon = {

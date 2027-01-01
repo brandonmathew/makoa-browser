@@ -47,6 +47,7 @@ class TorHttpClient(
         val body: InputStream,
         val finalUrl: String,
         private val socket: Socket,
+        val statusText: String = "",
     ) : Closeable {
         fun header(name: String): String? =
             headers[name.lowercase()]?.firstOrNull()
@@ -92,6 +93,51 @@ class TorHttpClient(
         }
     }
 
+    /**
+     * Generic request through Tor (GM_xmlhttpRequest). Same
+     * fail-closed SOCKS-only path as [get]; redirects follow
+     * HTTP rules (301/302/303 become GET without a body,
+     * 307/308 preserve method and body).
+     */
+    fun request(
+        method: String,
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        body: ByteArray? = null,
+        maxRedirects: Int = 5,
+    ): Response {
+        var currentMethod = method.uppercase()
+        require(currentMethod in ALLOWED_METHODS) {
+            "Unsupported HTTP method"
+        }
+        var current = url
+        var currentBody = body
+        var redirects = 0
+        while (true) {
+            val response = requestOnce(
+                currentMethod, current, headers, currentBody,
+            )
+            val location = response.header("location")
+            if (response.status in REDIRECT_STATUSES &&
+                location != null
+            ) {
+                response.close()
+                if (++redirects > maxRedirects) {
+                    throw IOException("Too many redirects")
+                }
+                if (response.status in setOf(301, 302, 303) &&
+                    currentMethod != "HEAD"
+                ) {
+                    currentMethod = "GET"
+                    currentBody = null
+                }
+                current = URI(current).resolve(location).toString()
+                continue
+            }
+            return response
+        }
+    }
+
     /** GET and read the whole body, capped at [maxBytes]. */
     fun getBytes(
         url: String,
@@ -125,6 +171,15 @@ class TorHttpClient(
         headers: Map<String, String>,
         rangeStart: Long?,
         rangeEnd: Long?,
+    ): Response = requestOnce("GET", url, headers, null, rangeStart, rangeEnd)
+
+    private fun requestOnce(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        body: ByteArray?,
+        rangeStart: Long? = null,
+        rangeEnd: Long? = null,
     ): Response {
         if (!isTorReady()) throw TorNotReadyException()
         val uri = try {
@@ -158,7 +213,7 @@ class TorHttpClient(
             streamSocket.soTimeout = readTimeoutMs
             val out = streamSocket.getOutputStream()
             val request = buildString {
-                append("GET ").append(path).append(" HTTP/1.1\r\n")
+                append(method).append(' ').append(path).append(" HTTP/1.1\r\n")
                 append("Host: ").append(hostHeader(host, port, scheme)).append("\r\n")
                 append("User-Agent: ").append(userAgent).append("\r\n")
                 append("Accept: */*\r\n")
@@ -176,16 +231,23 @@ class TorHttpClient(
                     if (value.any { it == '\r' || it == '\n' }) continue
                     append(name).append(": ").append(value).append("\r\n")
                 }
+                if (body != null) {
+                    append("Content-Length: ").append(body.size)
+                        .append("\r\n")
+                }
                 append("\r\n")
             }
             out.write(request.toByteArray(Charsets.US_ASCII))
+            if (body != null) out.write(body)
             out.flush()
 
             val input = BufferedInputStream(streamSocket.getInputStream())
             val statusLine = readLine(input)
                 ?: throw IOException("Empty response from server")
-            val status = statusLine.split(' ').getOrNull(1)?.toIntOrNull()
+            val statusParts = statusLine.split(' ', limit = 3)
+            val status = statusParts.getOrNull(1)?.toIntOrNull()
                 ?: throw IOException("Malformed HTTP response")
+            val statusText = statusParts.getOrNull(2).orEmpty()
             val responseHeaders = mutableMapOf<String, MutableList<String>>()
             while (true) {
                 val line = readLine(input) ?: break
@@ -197,8 +259,9 @@ class TorHttpClient(
                     responseHeaders.getOrPut(name) { mutableListOf() } += value
                 }
             }
-            val body: InputStream = when {
-                status in NO_BODY_STATUSES -> EmptyInputStream
+            val responseBody: InputStream = when {
+                method == "HEAD" || status in NO_BODY_STATUSES ->
+                    EmptyInputStream
                 responseHeaders["transfer-encoding"]
                     ?.any { it.contains("chunked", ignoreCase = true) } == true ->
                     ChunkedInputStream(input)
@@ -212,7 +275,10 @@ class TorHttpClient(
                     }
                 }
             }
-            return Response(status, responseHeaders, body, url, streamSocket)
+            return Response(
+                status, responseHeaders, responseBody, url,
+                streamSocket, statusText,
+            )
         } catch (e: Exception) {
             runCatching { socket.close() }
             throw e
@@ -303,6 +369,9 @@ class TorHttpClient(
         const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Android 10; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0"
         private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
+        private val ALLOWED_METHODS = setOf(
+            "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS",
+        )
         private val NO_BODY_STATUSES = setOf(204, 304)
     }
 }

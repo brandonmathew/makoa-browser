@@ -34,6 +34,16 @@ import com.makoa.browser.tabs.TabState
 import com.makoa.browser.tabs.TabsState
 import com.makoa.browser.tor.BridgeTransport
 import com.makoa.browser.tor.TorState
+import com.makoa.browser.userscripts.CachedRequire
+import com.makoa.browser.userscripts.InstallReviewBuilder
+import com.makoa.browser.userscripts.InstalledScript
+import com.makoa.browser.userscripts.ScriptConsoleEntry
+import com.makoa.browser.userscripts.ScriptHash
+import com.makoa.browser.userscripts.ScriptPermission
+import com.makoa.browser.userscripts.ScriptPermissionRecord
+import com.makoa.browser.userscripts.ScriptPermissionRequest
+import com.makoa.browser.userscripts.ScriptStorageRecord
+import com.makoa.browser.userscripts.UserscriptMetadataParser
 import com.makoa.browser.ui.theme.MakoaTheme
 import org.junit.Rule
 import org.junit.Test
@@ -946,6 +956,291 @@ class ScreenshotTest {
                     scraperStandardOverride = true,
                 ),
                 addressText = "example.onion/page/2",
+            )
+        }
+
+    // --- Userscripts (Phase 4) ---
+
+    private val sampleScriptSource = """
+        // ==UserScript==
+        // @name         Example Enhancer
+        // @namespace    example.local
+        // @version      1.2.3
+        // @description  Adds a download button and remembers progress
+        // @match        https://*.example.com/video/*
+        // @run-at       document-end
+        // @grant        GM_setValue
+        // @grant        GM_getValue
+        // @grant        GM_xmlhttpRequest
+        // @grant        GM_download
+        // @grant        GM_registerMenuCommand
+        // @connect      api.example.com
+        // @updateURL    https://example.com/enhancer.meta.js
+        // ==/UserScript==
+
+        (function () {
+          'use strict';
+          const saved = GM_getValue('progress', {});
+          const longSelector = 'div.player > div.controls > button.download-action[data-role="primary-download"]';
+          document.querySelectorAll(longSelector).forEach((button) => {
+            button.addEventListener('click', () => {
+              GM_setValue('progress', { last: location.href, at: Date.now() });
+              GM_log('saved progress for ' + location.href);
+            });
+          });
+          GM_registerMenuCommand('Show saved progress', () => {
+            alert(JSON.stringify(saved));
+          });
+        })();
+    """.trimIndent()
+
+    private fun sampleScript(
+        id: Long = 1,
+        enabled: Boolean = true,
+    ): InstalledScript {
+        val meta = UserscriptMetadataParser
+            .parse(sampleScriptSource).metadata!!
+        return InstalledScript(
+            id = id,
+            metadata = meta,
+            source = sampleScriptSource,
+            sourceSha256 = ScriptHash.sha256Hex(sampleScriptSource),
+            enabled = enabled,
+            origin = "https://example.com/enhancer.user.js",
+        )
+    }
+
+    @Composable
+    private fun scriptManager(
+        scripts: List<InstalledScript>,
+        torReady: Boolean = true,
+        urlDialog: Boolean = false,
+    ) {
+        ScriptManagerScreen(
+            scripts = scripts,
+            torReady = torReady,
+            onBack = {},
+            onNew = {},
+            onImport = {},
+            onInstallUrl = {},
+            onEdit = {},
+            onDetail = {},
+            onToggle = { _, _ -> },
+            onDelete = {},
+            onCheckUpdate = {},
+            initialUrlDialogVisible = urlDialog,
+        )
+    }
+
+    @Test
+    fun scriptsManagerLight() = capture("scripts_manager_light", false, 1.0f) {
+        scriptManager(
+            listOf(sampleScript(), sampleScript(id = 2, enabled = false)),
+        )
+    }
+
+    @Test
+    fun scriptsManagerEmptyDark() =
+        capture("scripts_manager_empty_dark", true, 1.0f) {
+            scriptManager(emptyList())
+        }
+
+    @Test
+    fun scriptsManagerDarkFont13UrlDialog() =
+        capture("scripts_manager_dark_font13", true, 1.3f) {
+            scriptManager(listOf(sampleScript()), urlDialog = true)
+        }
+
+    @Test
+    fun scriptsManagerTorOffLight() =
+        capture("scripts_manager_tor_off_light", false, 1.0f) {
+            scriptManager(listOf(sampleScript()), torReady = false)
+        }
+
+    @Test
+    fun scriptEditorLight() = capture("script_editor_light", false, 1.0f) {
+        ScriptEditorScreen(
+            initialSource = sampleScriptSource,
+            isNew = false,
+            onBack = {},
+            onSave = {},
+        )
+    }
+
+    @Test
+    fun scriptEditorDarkFont13Find() =
+        capture("script_editor_dark_font13", true, 1.3f) {
+            ScriptEditorScreen(
+                initialSource = sampleScriptSource,
+                isNew = false,
+                onBack = {},
+                onSave = {},
+                initialFindVisible = true,
+            )
+        }
+
+    @Test
+    fun scriptEditorErrorsLight() =
+        capture("script_editor_errors_light", false, 1.0f) {
+            ScriptEditorScreen(
+                initialSource = "// ==UserScript==\n" +
+                    "// @version 1.0\n" +
+                    "// @match notaurl\n" +
+                    "// @run-at whenever\n" +
+                    "// ==/UserScript==\n\nconsole.log('hi');",
+                isNew = true,
+                onBack = {},
+                onSave = {},
+            )
+        }
+
+    @Composable
+    private fun scriptDetail() {
+        ScriptDetailScreen(
+            script = sampleScript(),
+            storage = listOf(
+                ScriptStorageRecord(
+                    1, "progress",
+                    "{\"last\":\"https://example.com/video/1\"}", 0,
+                ),
+                ScriptStorageRecord(1, "quality", "\"720p\"", 0),
+            ),
+            permissionRecords = listOf(
+                ScriptPermissionRecord(
+                    1, ScriptPermission.SAVE_TO_FOLDER.id, 0,
+                ),
+                ScriptPermissionRecord(
+                    1, "connect:api.example.com", 0,
+                ),
+            ),
+            console = listOf(
+                ScriptConsoleEntry(
+                    2, 1, "error", "GM_download: Permission denied", 0,
+                ),
+                ScriptConsoleEntry(
+                    1, 1, "log", "saved progress", 0,
+                ),
+            ),
+            notificationsGranted = false,
+            onBack = {},
+            onEdit = {},
+            onToggle = {},
+            onCheckUpdate = {},
+            onClearStorage = {},
+            onDeleteStorageKey = {},
+            onRevokePermission = {},
+            onClearConsole = {},
+            onRequestNotifications = {},
+        )
+    }
+
+    @Test
+    fun scriptDetailLight() = capture("script_detail_light", false, 1.0f) {
+        scriptDetail()
+    }
+
+    @Test
+    fun scriptDetailDarkFont13() =
+        capture("script_detail_dark_font13", true, 1.3f) {
+            scriptDetail()
+        }
+
+    private fun sampleReview() = InstallReviewBuilder.build(
+        source = sampleScriptSource,
+        metadata = UserscriptMetadataParser
+            .parse(sampleScriptSource).metadata!!,
+        requires = listOf(
+            CachedRequire(
+                url = "https://cdn.example.com/lib.js",
+                sha256 = ScriptHash.sha256Hex("window.lib = {};"),
+                sizeBytes = 16,
+                body = "window.lib = {};",
+            ),
+        ),
+        origin = "https://example.com/enhancer.user.js",
+        existingId = 1,
+        existingVersion = "1.2.2",
+        existingGrants = listOf("GM_log"),
+        existingHash = "0".repeat(64),
+    )
+
+    @Test
+    fun scriptInstallReviewLight() =
+        capture("script_install_review_light", false, 1.0f) {
+            ScriptInstallReviewScreen(
+                review = sampleReview(),
+                onBack = {},
+                onConfirm = {},
+            )
+        }
+
+    @Test
+    fun scriptInstallReviewDarkFont13() =
+        capture("script_install_review_dark_font13", true, 1.3f) {
+            ScriptInstallReviewScreen(
+                review = sampleReview(),
+                onBack = {},
+                onConfirm = {},
+            )
+        }
+
+    @Test
+    fun scriptInstallLoadingLight() =
+        capture("script_install_loading_light", false, 1.0f) {
+            ScriptInstallLoadingScreen(
+                message = "Fetching script over Tor…",
+                onBack = {},
+            )
+        }
+
+    @Test
+    fun scriptInstallFailedDark() =
+        capture("script_install_failed_dark", true, 1.0f) {
+            ScriptInstallFailedScreen(
+                message = "A @require URL returned a web page, " +
+                    "not JavaScript",
+                onBack = {},
+            )
+        }
+
+    @Test
+    fun scriptPermissionDialogLight() =
+        capture("script_permission_dialog_light", false, 1.0f) {
+            ScriptManagerScreen(
+                scripts = listOf(sampleScript()),
+                torReady = true,
+                onBack = {},
+                onNew = {},
+                onImport = {},
+                onInstallUrl = {},
+                onEdit = {},
+                onDetail = {},
+                onToggle = { _, _ -> },
+                onDelete = {},
+                onCheckUpdate = {},
+            )
+            ScriptPermissionDialog(
+                request = ScriptPermissionRequest(
+                    id = "perm-1",
+                    scriptId = 1,
+                    scriptName = "Example Enhancer",
+                    permissionId = ScriptPermission.NEW_IDENTITY.id,
+                    label = ScriptPermission.NEW_IDENTITY.label,
+                    detail = ScriptPermission.NEW_IDENTITY.detail,
+                ),
+                onChoice = {},
+            )
+        }
+
+    @Test
+    fun shellScriptOverrideLight() =
+        capture("shell_script_override_light", false, 1.0f) {
+            shell(
+                TorState.On(9150),
+                browserState(level = SecurityLevel.SAFEST).copy(
+                    userscriptStandardOverride = true,
+                ),
+                addressText = "example.com/video/382985",
             )
         }
 }

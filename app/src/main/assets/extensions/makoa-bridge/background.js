@@ -22,6 +22,8 @@
 
 const NATIVE_APP = "makoa";
 let securityLevel = "standard";
+let standardOverrideRegexes = [];
+let scraperOverride = false;
 const MEDIA_EXTENSIONS = new Set([
   "m3u8", "mpd", "mp4", "m4v", "webm", "mov", "mkv",
   "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac",
@@ -128,10 +130,16 @@ if (browser.tabs && browser.tabs.onRemoved) {
 browser.runtime.onMessage.addListener((message, sender) => {
   if (!message || typeof message.type !== "string") return;
   if (message.type === "policy-request") {
+    const pageUrl = sender && sender.tab ? sender.tab.url : "";
     return Promise.resolve({
-      mediaTapToPlay: securityLevel !== "standard",
+      mediaTapToPlay: securityLevel !== "standard" &&
+        !scraperOverride && !isStandardOverridePage(pageUrl),
       level: securityLevel,
     });
+  }
+  if (message.type === "gm-call" || message.type === "gm-abort") {
+    handleGmMessage(message, sender);
+    return;
   }
   // Legacy/other content messages (userscript proof) forward with
   // whatever tab context we have.
@@ -154,14 +162,28 @@ try {
     if (!message || typeof message.type !== "string") return;
     if (message.type === "ping") {
       nativePort.postMessage({ type: "pong" });
+    } else if (message.type === "userscripts-sync") {
+      userScripts = Array.isArray(message.scripts) ? message.scripts : [];
+      pruneInjections();
+      injectIntoExistingTabs();
+    } else if (message.type === "gm-result" ||
+        message.type === "gm-progress") {
+      forwardGmResult(message);
+    } else if (message.type === "menu-invoke") {
+      forwardMenuInvoke(message);
     } else if (message.type === "security-policy") {
       securityLevel = String(message.level || "standard");
+      standardOverrideRegexes =
+        Array.isArray(message.standardOverrideRegexes)
+          ? message.standardOverrideRegexes : [];
+      scraperOverride = !!message.scraperOverride;
       nativePort.postMessage({ type: "security-policy-ok", level: securityLevel });
       browser.tabs.query({}).then((tabs) => {
         for (const tab of tabs) {
           browser.tabs.sendMessage(tab.id, {
             type: "security-policy",
-            mediaTapToPlay: securityLevel !== "standard",
+            mediaTapToPlay: securityLevel !== "standard" &&
+              !scraperOverride && !isStandardOverridePage(tab.url),
           }).catch(() => {});
         }
       }).catch(() => {});
@@ -219,9 +241,22 @@ function isOnionUrl(url) {
   }
 }
 
+function isStandardOverridePage(pageUrl) {
+  if (!pageUrl) return false;
+  for (const pattern of standardOverrideRegexes) {
+    try {
+      if (new RegExp(pattern).test(pageUrl)) return true;
+    } catch (e) { /* bad regex from native: ignore */ }
+  }
+  return userScripts.some((script) => scriptMatchesUrl(script, pageUrl));
+}
+
 function scriptAllowedForPage(pageUrl) {
   if (securityLevel === "standard") return true;
   if (!pageUrl || pageUrl.startsWith("about:")) return true;
+  // Userscript/scraper sites require Standard, visibly in the
+  // shell; the global level itself is never changed.
+  if (scraperOverride || isStandardOverridePage(pageUrl)) return true;
   if (securityLevel === "safest") return false;
   return pageUrl.startsWith("https://") || isOnionUrl(pageUrl);
 }
@@ -235,3 +270,794 @@ browser.webRequest.onBeforeRequest.addListener(
   { urls: ["<all_urls>"] },
   ["blocking"]
 );
+
+// --- Userscripts ---------------------------------------------------
+//
+// Authentication boundary (see docs/PHASE4.md):
+//  - Each injection gets a random 128-bit token, held only in the
+//    wrapper closure inside the isolated content-script world.
+//    Page JS cannot see the wrapper or the token.
+//  - GM calls arrive here via runtime messages; this background
+//    script validates (sender tab + frame + script + token)
+//    against the injection registry before forwarding to native
+//    over the native port, asserting script identity itself.
+//    A payload claiming another scriptId is ignored/rejected.
+//  - Native accepts GM calls only on this port, never via
+//    sendNativeMessage from a content script, and re-checks
+//    grants/permissions/connect rules.
+// Residual: content scripts of one extension share an isolated
+// global in Gecko, so a malicious *userscript* (user-installed,
+// trusted code) could try to interfere with another script's
+// wrapper. Tokens are never globals and responses are
+// token-checked, but scripts are not sandboxed from each other
+// the way they are from the page. Documented, not hidden.
+
+let userScripts = [];
+// key: tabId:frameId:scriptId -> {token, url, runAts:Set}
+const injections = new Map();
+// callId -> {tabId, frameId, scriptId, token}
+const pendingGmCalls = new Map();
+
+function randomToken() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function isInjectableUrl(url) {
+  return typeof url === "string" &&
+    (url.startsWith("http://") || url.startsWith("https://"));
+}
+
+function globToRegExp(glob) {
+  let out = "^";
+  for (const ch of glob) {
+    if (ch === "*") out += ".*";
+    else if (ch === "?") out += ".";
+    else out += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(out + "$");
+}
+
+function matchPatternMatches(pattern, url) {
+  if (pattern === "<all_urls>") return isInjectableUrl(url);
+  const sep = pattern.indexOf("://");
+  if (sep <= 0) return false;
+  const scheme = pattern.slice(0, sep).toLowerCase();
+  const rest = pattern.slice(sep + 3);
+  const slash = rest.indexOf("/");
+  if (slash < 0) return false;
+  let host = rest.slice(0, slash).toLowerCase();
+  const pathGlob = rest.slice(slash);
+  const portColon = host.lastIndexOf(":");
+  if (portColon > 0 && /^\d+$/.test(host.slice(portColon + 1))) {
+    host = host.slice(0, portColon);
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (e) {
+    return false;
+  }
+  const urlScheme = parsed.protocol.replace(":", "").toLowerCase();
+  if (urlScheme !== "http" && urlScheme !== "https") return false;
+  if (scheme !== "*" && scheme !== urlScheme) return false;
+  const urlHost = parsed.hostname.toLowerCase();
+  let hostOk;
+  if (host === "*") hostOk = true;
+  else if (host.startsWith("*.")) {
+    const base = host.slice(2);
+    hostOk = urlHost === base || urlHost.endsWith("." + base);
+  } else hostOk = host === urlHost;
+  if (!hostOk) return false;
+  const path = (parsed.pathname || "/") + parsed.search;
+  return globToRegExp(pathGlob).test(path);
+}
+
+function includeGlobMatches(pattern, url) {
+  const trimmed = String(pattern).trim();
+  if (trimmed.length > 2 && trimmed.startsWith("/") &&
+      trimmed.endsWith("/")) {
+    try {
+      return new RegExp(trimmed.slice(1, -1)).test(url);
+    } catch (e) {
+      return false;
+    }
+  }
+  if (!trimmed.includes("*")) {
+    return url === trimmed || url.startsWith(trimmed);
+  }
+  return globToRegExp(trimmed).test(url);
+}
+
+function scriptMatchesUrl(script, url) {
+  if (!isInjectableUrl(url)) return false;
+  if ((script.excludeMatches || []).some(
+      (p) => matchPatternMatches(p, url))) return false;
+  if ((script.excludes || []).some(
+      (p) => includeGlobMatches(p, url))) return false;
+  if ((script.matches || []).some(
+      (p) => matchPatternMatches(p, url))) return true;
+  return (script.includes || []).some(
+    (p) => includeGlobMatches(p, url));
+}
+
+function injectionKey(tabId, frameId, scriptId) {
+  return tabId + ":" + frameId + ":" + scriptId;
+}
+
+function pruneInjections() {
+  const live = new Set(userScripts.map((s) => s.id));
+  for (const [key, entry] of injections) {
+    const scriptId = Number(key.split(":")[2]);
+    if (!live.has(scriptId)) injections.delete(key);
+  }
+}
+
+async function injectScript(tabId, frameId, url, script, runAt) {
+  if (!scriptMatchesUrl(script, url)) return;
+  if (script.noFrames && frameId !== 0) return;
+  const key = injectionKey(tabId, frameId, script.id);
+  let entry = injections.get(key);
+  if (entry && entry.url === url && entry.runAts.has(runAt)) return;
+  if (!entry || entry.url !== url) {
+    entry = { token: randomToken(), url, runAts: new Set() };
+    injections.set(key, entry);
+  }
+  entry.runAts.add(runAt);
+  const runAtOption = runAt === "document-start"
+    ? "document_start"
+    : runAt === "document-end" ? "document_end" : "document_idle";
+  try {
+    if (script.grantNone) {
+      // @grant none: true page-realm injection, no GM APIs.
+      const pageCode = (script.requires || [])
+        .map((r) => r.body).join("\n;\n") +
+        "\n;\n" + script.source;
+      await browser.tabs.executeScript(tabId, {
+        frameId,
+        runAt: runAtOption,
+        code: "(() => { const s = document.createElement('script');" +
+          "s.textContent = " + JSON.stringify(pageCode) + ";" +
+          "(document.head || document.documentElement)" +
+          ".appendChild(s); s.remove(); })();",
+      });
+    } else {
+      const bundle = Object.assign({}, script, {
+        token: entry.token,
+      });
+      await browser.tabs.executeScript(tabId, {
+        frameId,
+        runAt: runAtOption,
+        code: "(" + makoaUserscriptWrapper.toString() + ")(" +
+          JSON.stringify(bundle) + ");",
+      });
+    }
+  } catch (e) {
+    entry.runAts.delete(runAt);
+    browser.runtime.sendNativeMessage(NATIVE_APP, {
+      type: "userscript-error",
+      scriptId: script.id,
+      message: "Injection failed: " +
+        String(e && e.message ? e.message : e),
+    }).catch(() => {});
+  }
+}
+
+function injectForEvent(tabId, frameId, url, runAts) {
+  if (!isInjectableUrl(url)) return;
+  for (const script of userScripts) {
+    if (runAts.includes(script.runAt)) {
+      injectScript(tabId, frameId, url, script, script.runAt);
+    }
+  }
+}
+
+function injectIntoExistingTabs() {
+  browser.tabs.query({}).then((tabs) => {
+    for (const tab of tabs) {
+      if (tab.id >= 0 && isInjectableUrl(tab.url)) {
+        // Already-loaded pages: start/end scripts run late,
+        // at idle. Honest approximation, documented.
+        injectForEvent(tab.id, 0, tab.url,
+          ["document-start", "document-end", "document-idle"]);
+      }
+    }
+  }).catch(() => {});
+}
+
+if (browser.webNavigation) {
+  browser.webNavigation.onCommitted.addListener((details) => {
+    if (details.frameId === 0) {
+      // New top-level navigation: old tokens die with the page.
+      for (const key of Array.from(injections.keys())) {
+        if (key.startsWith(details.tabId + ":")) {
+          injections.delete(key);
+        }
+      }
+      seenByTab.delete(details.tabId);
+    }
+    injectForEvent(details.tabId, details.frameId, details.url,
+      ["document-start"]);
+  });
+  browser.webNavigation.onDOMContentLoaded.addListener((details) => {
+    injectForEvent(details.tabId, details.frameId, details.url,
+      ["document-start", "document-end"]);
+  });
+  browser.webNavigation.onCompleted.addListener((details) => {
+    injectForEvent(details.tabId, details.frameId, details.url,
+      ["document-start", "document-end", "document-idle"]);
+  });
+  if (browser.webNavigation.onHistoryStateUpdated) {
+    browser.webNavigation.onHistoryStateUpdated.addListener(
+      (details) => {
+        // SPA navigation: inject scripts matching the new URL
+        // that have not run for it. Run-at timing collapses to
+        // "now" for SPA route changes.
+        injectForEvent(details.tabId, details.frameId, details.url,
+          ["document-start", "document-end", "document-idle"]);
+      });
+  }
+}
+if (browser.tabs && browser.tabs.onRemoved) {
+  browser.tabs.onRemoved.addListener((tabId) => {
+    for (const key of Array.from(injections.keys())) {
+      if (key.startsWith(tabId + ":")) injections.delete(key);
+    }
+  });
+}
+
+// --- GM broker ---
+
+function handleGmMessage(message, sender) {
+  const tabId = sender && sender.tab ? sender.tab.id : -1;
+  const frameId = sender && typeof sender.frameId === "number"
+    ? sender.frameId : 0;
+  if (tabId < 0 || !nativePort) return;
+  const scriptId = Number(message.scriptId);
+  const entry = injections.get(injectionKey(tabId, frameId, scriptId)) ||
+    injections.get(injectionKey(tabId, 0, scriptId));
+  // Identity comes from the registry + token, never the payload.
+  if (!entry || entry.token !== message.token) return;
+  if (message.type === "gm-abort") {
+    pendingGmCalls.delete(message.callId);
+    nativePort.postMessage({
+      type: "gm-abort",
+      callId: message.callId,
+      scriptId,
+      tabId,
+    });
+    return;
+  }
+  pendingGmCalls.set(message.callId, {
+    tabId, frameId, scriptId, token: entry.token,
+  });
+  nativePort.postMessage({
+    type: "gm-call",
+    callId: message.callId,
+    scriptId,
+    tabId,
+    frameId,
+    pageUrl: sender.tab.url || entry.url,
+    method: message.method,
+    args: message.args || {},
+  });
+}
+
+function forwardGmResult(message) {
+  const pending = pendingGmCalls.get(message.callId);
+  if (!pending) return;
+  if (message.type === "gm-result") {
+    pendingGmCalls.delete(message.callId);
+  }
+  browser.tabs.sendMessage(pending.tabId, {
+    type: message.type,
+    token: pending.token,
+    callId: message.callId,
+    ok: message.ok,
+    value: message.value,
+    error: message.error,
+    loaded: message.loaded,
+    total: message.total,
+  }, { frameId: pending.frameId }).catch(() => {});
+}
+
+function forwardMenuInvoke(message) {
+  // Prefer the top frame's injection for this script/tab.
+  let entry = injections.get(
+    injectionKey(message.tabId, 0, message.scriptId));
+  let frameId = 0;
+  if (!entry) {
+    for (const [key, value] of injections) {
+      const parts = key.split(":");
+      if (Number(parts[0]) === message.tabId &&
+          Number(parts[2]) === message.scriptId) {
+        entry = value;
+        frameId = Number(parts[1]);
+        break;
+      }
+    }
+  }
+  if (!entry) return;
+  browser.tabs.sendMessage(message.tabId, {
+    type: "menu-invoke",
+    token: entry.token,
+    commandId: message.commandId,
+  }, { frameId }).catch(() => {});
+}
+
+// --- Wrapper runtime (serialized into the content-script world) ---
+//
+// Runs in the extension's isolated world: DOM is shared with the
+// page, JS globals are not. unsafeWindow is the page window
+// (wrappedJSObject). Script code is evaluated with GM APIs,
+// console, window/document/location as scope parameters, so
+// script globals do not leak to the page and page globals do not
+// leak in except through unsafeWindow. This is close to
+// Tampermonkey semantics but not the page realm; @grant none
+// scripts get true page-realm injection instead (above).
+function makoaUserscriptWrapper(bundle) {
+  const token = bundle.token;
+  const scriptId = bundle.id;
+  const sendMessage =
+    browser.runtime.sendMessage.bind(browser.runtime);
+  const addMessageListener =
+    browser.runtime.onMessage.addListener.bind(browser.runtime.onMessage);
+  const pending = new Map();
+  const menuCallbacks = new Map();
+  const valueListeners = new Map();
+  let callCounter = 0;
+  const storage = Object.assign({}, bundle.storage || {});
+  const resources = {};
+  for (const resource of bundle.resources || []) {
+    resources[resource.name] = resource.body;
+  }
+
+  function nextCallId() {
+    callCounter += 1;
+    return scriptId + "-" + Date.now() + "-" + callCounter + "-" +
+      Math.random().toString(36).slice(2);
+  }
+
+  function gmCall(method, args, callbacks, presetCallId) {
+    const callId = presetCallId || nextCallId();
+    return new Promise((resolve, reject) => {
+      pending.set(callId, { resolve, reject, callbacks });
+      sendMessage({
+        type: "gm-call",
+        scriptId,
+        token,
+        callId,
+        method,
+        args: args || {},
+      }).catch((e) => {
+        pending.delete(callId);
+        reject(e);
+      });
+    }).then((value) => {
+      if (callbacks && callbacks.onload) callbacks.onload(value);
+      return value;
+    }, (error) => {
+      if (callbacks && callbacks.onerror) callbacks.onerror(error);
+      throw error;
+    });
+  }
+
+  function gmAbort(callId) {
+    sendMessage({
+      type: "gm-abort", scriptId, token, callId,
+    }).catch(() => {});
+    const entry = pending.get(callId);
+    if (entry) {
+      pending.delete(callId);
+      const error = new Error("aborted");
+      error.name = "AbortError";
+      if (entry.callbacks && entry.callbacks.onabort) {
+        entry.callbacks.onabort(error);
+      }
+      entry.reject(error);
+    }
+  }
+
+  addMessageListener((message) => {
+    if (!message || message.token !== token) return;
+    if (message.type === "menu-invoke") {
+      const callback = menuCallbacks.get(message.commandId);
+      if (callback) {
+        try {
+          callback();
+        } catch (e) {
+          reportError(e);
+        }
+      }
+      return;
+    }
+    const entry = pending.get(message.callId);
+    if (!entry) return;
+    if (message.type === "gm-progress") {
+      if (entry.callbacks && entry.callbacks.onprogress) {
+        entry.callbacks.onprogress({
+          loaded: message.loaded,
+          total: message.total,
+          lengthComputable: message.total > 0,
+        });
+      }
+      return;
+    }
+    if (message.type !== "gm-result") return;
+    pending.delete(message.callId);
+    if (message.ok) entry.resolve(message.value);
+    else entry.reject(new Error(message.error || "GM call failed"));
+  });
+
+  const pageWindow = window.wrappedJSObject || window;
+  const realConsole = console;
+
+  function formatArgs(args) {
+    return args.map((arg) => {
+      if (typeof arg === "string") return arg;
+      try {
+        return JSON.stringify(arg);
+      } catch (e) {
+        return String(arg);
+      }
+    }).join(" ");
+  }
+
+  function logToNative(level, args) {
+    gmCall("console", { level, message: formatArgs(args) })
+      .catch(() => {});
+  }
+
+  const scriptConsole = {
+    log: (...args) => {
+      realConsole.log(...args);
+      logToNative("log", args);
+    },
+    info: (...args) => {
+      realConsole.info(...args);
+      logToNative("info", args);
+    },
+    warn: (...args) => {
+      realConsole.warn(...args);
+      logToNative("warn", args);
+    },
+    error: (...args) => {
+      realConsole.error(...args);
+      logToNative("error", args);
+    },
+    debug: (...args) => {
+      realConsole.debug(...args);
+      logToNative("debug", args);
+    },
+  };
+
+  function reportError(error) {
+    const message = error && error.stack
+      ? String(error.stack)
+      : String(error);
+    scriptConsole.error("[" + bundle.name + "] " + message);
+  }
+
+  function notifyValueListeners(key, oldValue, newValue, remote) {
+    const listeners = valueListeners.get(key) || [];
+    for (const listener of listeners) {
+      try {
+        listener(key, oldValue, newValue, remote);
+      } catch (e) {
+        reportError(e);
+      }
+    }
+  }
+
+  function GM_setValue(key, value) {
+    const oldValue = storage[key];
+    storage[key] = value;
+    notifyValueListeners(key, oldValue, value, false);
+    return gmCall("setValue", { key: String(key), value });
+  }
+  function GM_getValue(key, defaultValue) {
+    return Object.prototype.hasOwnProperty.call(storage, key)
+      ? storage[key] : defaultValue;
+  }
+  function GM_deleteValue(key) {
+    const oldValue = storage[key];
+    delete storage[key];
+    notifyValueListeners(key, oldValue, undefined, false);
+    return gmCall("deleteValue", { key: String(key) });
+  }
+  function GM_listValues() {
+    return Object.keys(storage);
+  }
+  function GM_addValueChangeListener(key, listener) {
+    const list = valueListeners.get(key) || [];
+    list.push(listener);
+    valueListeners.set(key, list);
+    return listener;
+  }
+  function GM_removeValueChangeListener(listener) {
+    for (const [key, list] of valueListeners) {
+      valueListeners.set(
+        key, list.filter((entry) => entry !== listener));
+    }
+  }
+
+  function base64ToBytes(base64) {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+  function bytesToBase64(bytes) {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(
+        null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  function GM_xmlhttpRequest(details) {
+    const callIdHolder = { callId: null };
+    const callbacks = {
+      onprogress: details.onprogress,
+      onabort: details.onabort,
+    };
+    const promise = (async () => {
+      const args = {
+        method: (details.method || "GET").toUpperCase(),
+        url: new URL(details.url, location.href).href,
+        headers: details.headers || {},
+        timeout: details.timeout || 0,
+        responseType: details.responseType || "",
+        overrideMimeType: details.overrideMimeType || "",
+      };
+      const data = details.data;
+      if (data != null) {
+        if (typeof data === "string") {
+          args.data = data;
+        } else if (data instanceof URLSearchParams) {
+          args.data = data.toString();
+        } else if (data instanceof ArrayBuffer) {
+          args.dataBase64 = bytesToBase64(new Uint8Array(data));
+        } else if (ArrayBuffer.isView(data)) {
+          args.dataBase64 = bytesToBase64(
+            new Uint8Array(data.buffer, data.byteOffset,
+              data.byteLength));
+        } else if (typeof Blob !== "undefined" &&
+            data instanceof Blob) {
+          args.dataBase64 = bytesToBase64(
+            new Uint8Array(await data.arrayBuffer()));
+        } else if (typeof FormData !== "undefined" &&
+            data instanceof FormData) {
+          throw new Error(
+            "GM_xmlhttpRequest FormData bodies are not supported " +
+            "in Makoa yet; send URLSearchParams or a string");
+        } else {
+          args.data = String(data);
+        }
+      }
+      callIdHolder.callId = nextCallId();
+      const result = await gmCall(
+        "xmlhttpRequest", args, callbacks, callIdHolder.callId)
+        .catch((error) => {
+          if (error && error.message === "timeout" &&
+              details.ontimeout) {
+            details.ontimeout(error);
+          }
+          throw error;
+        });
+      const response = {
+        status: result.status,
+        statusText: result.statusText,
+        responseHeaders: result.responseHeaders,
+        finalUrl: result.finalUrl,
+        readyState: 4,
+        responseText: result.responseText || "",
+        response: null,
+      };
+      const type = details.responseType || "";
+      if (type === "json") {
+        try {
+          response.response = JSON.parse(response.responseText);
+        } catch (e) {
+          response.response = null;
+        }
+      } else if (type === "arraybuffer") {
+        response.response =
+          base64ToBytes(result.responseBase64 || "").buffer;
+      } else if (type === "blob") {
+        response.response = new Blob(
+          [base64ToBytes(result.responseBase64 || "")],
+          { type: result.contentType || "" });
+      } else {
+        response.response = response.responseText;
+      }
+      if (details.onreadystatechange) {
+        details.onreadystatechange(response);
+      }
+      if (details.onload) details.onload(response);
+      return response;
+    })();
+    promise.catch((error) => {
+      if (error && error.name === "AbortError") return;
+      if (details.onerror) details.onerror(error);
+    });
+    return {
+      abort: () => {
+        if (callIdHolder.callId) gmAbort(callIdHolder.callId);
+      },
+      // Non-standard convenience; Tampermonkey returns only abort.
+      _promise: promise,
+    };
+  }
+
+  function GM_download(detailsOrUrl, name) {
+    const details = typeof detailsOrUrl === "string"
+      ? { url: detailsOrUrl, name }
+      : detailsOrUrl;
+    const callbacks = {
+      onprogress: details.onprogress,
+      onabort: details.onabort,
+    };
+    const downloadCallId = nextCallId();
+    const promise = gmCall("download", {
+      url: new URL(details.url, location.href).href,
+      name: details.name || "",
+      saveAs: !!details.saveAs,
+    }, callbacks, downloadCallId);
+    promise.then((result) => {
+      if (details.onload) details.onload(result);
+    }, (error) => {
+      if (error && error.name === "AbortError") return;
+      if (details.onerror) details.onerror(error);
+    });
+    return { abort: () => gmAbort(downloadCallId), _promise: promise };
+  }
+
+  function GM_openInTab(url, options) {
+    const opts = typeof options === "boolean"
+      ? { active: options } : (options || {});
+    const requestId = nextCallId();
+    const promise = gmCall("openInTab", {
+      url: new URL(url, location.href).href,
+      active: opts.active !== false,
+      requestId,
+    });
+    promise.catch((e) => reportError(e));
+    return {
+      close: () => {
+        gmCall("closeTab", { requestId }).catch(() => {});
+      },
+      closed: false,
+    };
+  }
+
+  function GM_addStyle(css) {
+    const style = document.createElement("style");
+    style.textContent = css;
+    (document.head || document.documentElement).appendChild(style);
+    return style;
+  }
+
+  function GM_notification(detailsOrText, title, image, onclick) {
+    const details = typeof detailsOrText === "string"
+      ? { text: detailsOrText, title: title || "" }
+      : (detailsOrText || {});
+    // onclick callbacks cannot survive Android notifications;
+    // documented in docs/PHASE4.md.
+    return gmCall("notification", {
+      text: details.text || "",
+      title: details.title || "",
+    });
+  }
+
+  function GM_setClipboard(text, type) {
+    return gmCall("setClipboard", {
+      text: String(text), type: type || "text",
+    });
+  }
+
+  function GM_registerMenuCommand(label, callback, accessKey) {
+    const commandId = nextCallId();
+    menuCallbacks.set(commandId, callback);
+    gmCall("registerMenuCommand", {
+      label: String(label), commandId,
+    }).catch((e) => reportError(e));
+    return commandId;
+  }
+  function GM_unregisterMenuCommand(commandId) {
+    menuCallbacks.delete(commandId);
+    return gmCall("unregisterMenuCommand", { commandId });
+  }
+
+  function GM_getResourceText(name) {
+    return Object.prototype.hasOwnProperty.call(resources, name)
+      ? resources[name] : null;
+  }
+  function GM_getResourceURL(name) {
+    const body = GM_getResourceText(name);
+    if (body == null) return null;
+    return "data:text/plain;base64," +
+      btoa(unescape(encodeURIComponent(body)));
+  }
+
+  function GM_log(message) {
+    scriptConsole.log(message);
+  }
+
+  const GM_info = bundle.info;
+  function Makoa_newIdentity() {
+    return gmCall("newIdentity", {});
+  }
+  function Makoa_getDetectedMedia() {
+    return gmCall("getDetectedMedia", {});
+  }
+  function GM_cookie() {
+    throw new Error(
+      "GM_cookie is not supported in Makoa (private-mode " +
+      "sessions; cookie access would break isolation)");
+  }
+
+  const GM = {
+    info: GM_info,
+    setValue: GM_setValue,
+    getValue: (key, defaultValue) =>
+      Promise.resolve(GM_getValue(key, defaultValue)),
+    deleteValue: GM_deleteValue,
+    listValues: () => Promise.resolve(GM_listValues()),
+    addValueChangeListener: GM_addValueChangeListener,
+    removeValueChangeListener: GM_removeValueChangeListener,
+    xmlHttpRequest: GM_xmlhttpRequest,
+    download: GM_download,
+    openInTab: GM_openInTab,
+    addStyle: GM_addStyle,
+    notification: GM_notification,
+    setClipboard: GM_setClipboard,
+    registerMenuCommand: GM_registerMenuCommand,
+    unregisterMenuCommand: GM_unregisterMenuCommand,
+    getResourceText: (name) =>
+      Promise.resolve(GM_getResourceText(name)),
+    getResourceUrl: (name) =>
+      Promise.resolve(GM_getResourceURL(name)),
+    log: GM_log,
+  };
+
+  const scopeNames = [
+    "GM_setValue", "GM_getValue", "GM_deleteValue", "GM_listValues",
+    "GM_addValueChangeListener", "GM_removeValueChangeListener",
+    "GM_xmlhttpRequest", "GM_download", "GM_openInTab",
+    "GM_addStyle", "GM_notification", "GM_setClipboard",
+    "GM_registerMenuCommand", "GM_unregisterMenuCommand",
+    "GM_getResourceText", "GM_getResourceURL", "GM_log",
+    "GM_info", "GM_cookie", "GM",
+    "Makoa_newIdentity", "Makoa_getDetectedMedia",
+    "unsafeWindow", "window", "document", "location", "navigator",
+    "console",
+  ];
+  const scopeValues = [
+    GM_setValue, GM_getValue, GM_deleteValue, GM_listValues,
+    GM_addValueChangeListener, GM_removeValueChangeListener,
+    GM_xmlhttpRequest, GM_download, GM_openInTab,
+    GM_addStyle, GM_notification, GM_setClipboard,
+    GM_registerMenuCommand, GM_unregisterMenuCommand,
+    GM_getResourceText, GM_getResourceURL, GM_log,
+    GM_info, GM_cookie, GM,
+    Makoa_newIdentity, Makoa_getDetectedMedia,
+    pageWindow, window, document, location, navigator,
+    scriptConsole,
+  ];
+
+  try {
+    for (const requireEntry of bundle.requires || []) {
+      new Function(...scopeNames, requireEntry.body)(...scopeValues);
+    }
+    new Function(...scopeNames, bundle.source)(...scopeValues);
+  } catch (e) {
+    reportError(e);
+  }
+}

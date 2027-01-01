@@ -46,13 +46,39 @@ import com.makoa.browser.ui.ScraperHomeScreen
 import com.makoa.browser.ui.SettingsScreen
 import com.makoa.browser.ui.SiteConfigEditorScreen
 import com.makoa.browser.ui.TabTrayScreen
+import com.makoa.browser.ui.ScriptDetailScreen
+import com.makoa.browser.ui.ScriptEditorScreen
+import com.makoa.browser.ui.ScriptInstallFailedScreen
+import com.makoa.browser.ui.ScriptInstallLoadingScreen
+import com.makoa.browser.ui.ScriptInstallReviewScreen
+import com.makoa.browser.ui.ScriptManagerScreen
+import com.makoa.browser.ui.ScriptPermissionDialog
+import com.makoa.browser.userscripts.InstallUiState
+import com.makoa.browser.userscripts.InstalledScript
 import com.makoa.browser.ui.theme.MakoaTheme
 import kotlinx.coroutines.launch
 
 private enum class Screen {
     BROWSER, TABS, BOOKMARKS, SETTINGS, DOWNLOADS,
     SCRAPER, CONFIG_EDITOR, AUTODETECT, DRYRUN, CRAWL,
+    SCRIPTS, SCRIPT_EDITOR, SCRIPT_DETAIL, SCRIPT_INSTALL,
 }
+
+private const val NEW_SCRIPT_TEMPLATE = """// ==UserScript==
+// @name         My script
+// @namespace    makoa.local
+// @version      1.0
+// @description  Describe what this script does
+// @match        https://example.com/*
+// @run-at       document-idle
+// @grant        GM_log
+// ==/UserScript==
+
+(function () {
+  'use strict';
+  GM_log('Hello from My script on ' + location.href);
+})();
+"""
 
 class MainActivity : ComponentActivity() {
 
@@ -101,6 +127,69 @@ class MainActivity : ComponentActivity() {
                 var scraperMessage by remember {
                     mutableStateOf<String?>(null)
                 }
+                val userScripts by app.userscriptEngine.scripts
+                    .collectAsState()
+                val installState by app.userscriptEngine.installState
+                    .collectAsState()
+                val scriptMessage by app.userscriptEngine.message
+                    .collectAsState()
+                val permissionRequest by app.userscriptEngine
+                    .permissionRequest.collectAsState()
+                val scriptMenuCommands by app.userscriptEngine
+                    .menuCommands.collectAsState()
+                var editingScript by remember {
+                    mutableStateOf<InstalledScript?>(null)
+                }
+                var editorSource by remember { mutableStateOf("") }
+                var editorSaving by remember { mutableStateOf(false) }
+                var editorSaveError by remember {
+                    mutableStateOf<String?>(null)
+                }
+                var detailScriptId by remember { mutableStateOf(0L) }
+                LaunchedEffect(installState) {
+                    if (installState !is InstallUiState.Idle &&
+                        screen == Screen.SCRIPTS
+                    ) {
+                        screen = Screen.SCRIPT_INSTALL
+                    }
+                }
+                val scriptImportPicker =
+                    rememberLauncherForActivityResult(
+                        ActivityResultContracts.OpenDocument(),
+                    ) { uri ->
+                        if (uri != null) {
+                            lifecycleScope.launch {
+                                val text = runCatching {
+                                    contentResolver
+                                        .openInputStream(uri)
+                                        ?.bufferedReader()
+                                        ?.use { it.readText() }
+                                }.getOrNull()
+                                if (text == null) {
+                                    app.userscriptEngine.showMessage(
+                                        "Could not read that file.",
+                                    )
+                                } else {
+                                    screen = Screen.SCRIPT_INSTALL
+                                    app.userscriptEngine
+                                        .beginInstallFromSource(
+                                            text, "import",
+                                        )
+                                }
+                            }
+                        }
+                    }
+                val notificationPermissionLauncher =
+                    rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestPermission(),
+                    ) { granted ->
+                        if (!granted) {
+                            app.userscriptEngine.showMessage(
+                                "Notification permission denied; " +
+                                    "GM_notification will fail.",
+                            )
+                        }
+                    }
                 // Screen stays awake while a crawl runs (visible-tab
                 // mode; no background running by design).
                 DisposableEffect(crawlProgress.isActive) {
@@ -288,6 +377,9 @@ class MainActivity : ComponentActivity() {
                         Screen.CONFIG_EDITOR, Screen.AUTODETECT,
                         Screen.DRYRUN, Screen.CRAWL,
                         -> Screen.SCRAPER
+                        Screen.SCRIPT_EDITOR, Screen.SCRIPT_DETAIL,
+                        Screen.SCRIPT_INSTALL,
+                        -> Screen.SCRIPTS
                         else -> Screen.BROWSER
                     }
                 }
@@ -352,6 +444,12 @@ class MainActivity : ComponentActivity() {
                         },
                         onOpenDownloads = { screen = Screen.DOWNLOADS },
                         onOpenScraper = { screen = Screen.SCRAPER },
+                        onOpenScripts = { screen = Screen.SCRIPTS },
+                        scriptMenuCommands = scriptMenuCommands
+                            .filter { it.tabId == activeTab.id },
+                        onScriptMenuCommand = {
+                            app.userscriptEngine.invokeMenuCommand(it)
+                        },
                         geckoSession = app.geckoEngine.activeSession,
                     )
 
@@ -610,6 +708,242 @@ class MainActivity : ComponentActivity() {
                         onStop = { app.scraperController.stopCrawl() },
                         onOpenBrowser = { screen = Screen.BROWSER },
                         onOpenDownloads = { screen = Screen.DOWNLOADS },
+                    )
+                    Screen.SCRIPTS -> ScriptManagerScreen(
+                        scripts = userScripts,
+                        torReady = torState is
+                            com.makoa.browser.tor.TorState.On,
+                        onBack = { screen = Screen.BROWSER },
+                        onNew = {
+                            editingScript = null
+                            editorSource = NEW_SCRIPT_TEMPLATE
+                            editorSaveError = null
+                            screen = Screen.SCRIPT_EDITOR
+                        },
+                        onImport = {
+                            scriptImportPicker.launch(
+                                arrayOf(
+                                    "text/javascript",
+                                    "application/javascript",
+                                    "text/plain",
+                                    "*/*",
+                                ),
+                            )
+                        },
+                        onInstallUrl = { url ->
+                            screen = Screen.SCRIPT_INSTALL
+                            app.userscriptEngine
+                                .beginInstallFromUrl(url)
+                        },
+                        onEdit = { script ->
+                            editingScript = script
+                            editorSource = script.source
+                            editorSaveError = null
+                            screen = Screen.SCRIPT_EDITOR
+                        },
+                        onDetail = { script ->
+                            detailScriptId = script.id
+                            screen = Screen.SCRIPT_DETAIL
+                        },
+                        onToggle = { script, enabled ->
+                            lifecycleScope.launch {
+                                app.userscriptEngine.setEnabled(
+                                    script.id, enabled,
+                                )
+                            }
+                        },
+                        onDelete = { script ->
+                            lifecycleScope.launch {
+                                app.userscriptEngine.delete(script.id)
+                            }
+                        },
+                        onCheckUpdate = { script ->
+                            screen = Screen.SCRIPT_INSTALL
+                            app.userscriptEngine.checkForUpdate(script)
+                        },
+                    )
+                    Screen.SCRIPT_EDITOR -> ScriptEditorScreen(
+                        initialSource = editorSource,
+                        isNew = editingScript == null,
+                        saving = editorSaving,
+                        saveError = editorSaveError,
+                        onBack = { screen = Screen.SCRIPTS },
+                        onSave = { source ->
+                            editorSaving = true
+                            editorSaveError = null
+                            lifecycleScope.launch {
+                                val error = app.userscriptEngine
+                                    .saveFromEditor(
+                                        source,
+                                        editingScript?.id ?: 0L,
+                                    )
+                                editorSaving = false
+                                if (error == null) {
+                                    screen = Screen.SCRIPTS
+                                } else {
+                                    editorSaveError = error
+                                }
+                            }
+                        },
+                    )
+                    Screen.SCRIPT_DETAIL -> {
+                        val script = userScripts.firstOrNull {
+                            it.id == detailScriptId
+                        }
+                        if (script == null) {
+                            screen = Screen.SCRIPTS
+                        } else {
+                            val storage by app.userscriptRepository
+                                .observeStorage(script.id)
+                                .collectAsState(initial = emptyList())
+                            val permissions by app
+                                .userscriptRepository
+                                .observePermissionRecords(script.id)
+                                .collectAsState(initial = emptyList())
+                            val console by app.userscriptRepository
+                                .observeConsole(script.id)
+                                .collectAsState(initial = emptyList())
+                            ScriptDetailScreen(
+                                script = script,
+                                storage = storage,
+                                permissionRecords = permissions,
+                                console = console,
+                                notificationsGranted = app
+                                    .userscriptEngine
+                                    .notificationsGranted,
+                                onBack = { screen = Screen.SCRIPTS },
+                                onEdit = {
+                                    editingScript = script
+                                    editorSource = script.source
+                                    editorSaveError = null
+                                    screen = Screen.SCRIPT_EDITOR
+                                },
+                                onToggle = { enabled ->
+                                    lifecycleScope.launch {
+                                        app.userscriptEngine.setEnabled(
+                                            script.id, enabled,
+                                        )
+                                    }
+                                },
+                                onCheckUpdate = {
+                                    screen = Screen.SCRIPT_INSTALL
+                                    app.userscriptEngine
+                                        .checkForUpdate(script)
+                                },
+                                onClearStorage = {
+                                    lifecycleScope.launch {
+                                        app.userscriptRepository
+                                            .clearStorage(script.id)
+                                    }
+                                },
+                                onDeleteStorageKey = { key ->
+                                    lifecycleScope.launch {
+                                        app.userscriptRepository
+                                            .deleteValue(script.id, key)
+                                    }
+                                },
+                                onRevokePermission = { permission ->
+                                    lifecycleScope.launch {
+                                        app.userscriptRepository
+                                            .revokePermission(
+                                                script.id, permission,
+                                            )
+                                    }
+                                },
+                                onClearConsole = {
+                                    lifecycleScope.launch {
+                                        app.userscriptRepository
+                                            .clearConsole(script.id)
+                                    }
+                                },
+                                onRequestNotifications = {
+                                    if (android.os.Build.VERSION
+                                            .SDK_INT >= 33
+                                    ) {
+                                        notificationPermissionLauncher
+                                            .launch(
+                                                android.Manifest
+                                                    .permission
+                                                    .POST_NOTIFICATIONS,
+                                            )
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    Screen.SCRIPT_INSTALL -> when (
+                        val state = installState
+                    ) {
+                        is InstallUiState.Loading ->
+                            ScriptInstallLoadingScreen(
+                                message = state.message,
+                                onBack = {
+                                    app.userscriptEngine
+                                        .dismissInstall()
+                                    screen = Screen.SCRIPTS
+                                },
+                            )
+                        is InstallUiState.Review ->
+                            ScriptInstallReviewScreen(
+                                review = state.review,
+                                onBack = {
+                                    app.userscriptEngine
+                                        .dismissInstall()
+                                    screen = Screen.SCRIPTS
+                                },
+                                onConfirm = {
+                                    app.userscriptEngine
+                                        .confirmInstall(state.review)
+                                    screen = Screen.SCRIPTS
+                                },
+                            )
+                        is InstallUiState.Failed ->
+                            ScriptInstallFailedScreen(
+                                message = state.message,
+                                onBack = {
+                                    app.userscriptEngine
+                                        .dismissInstall()
+                                    screen = Screen.SCRIPTS
+                                },
+                            )
+                        InstallUiState.Idle ->
+                            ScriptInstallLoadingScreen(
+                                message = "Preparing…",
+                                onBack = { screen = Screen.SCRIPTS },
+                            )
+                    }
+                }
+
+                scriptMessage?.let { message ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = {
+                            app.userscriptEngine.clearMessage()
+                        },
+                        title = {
+                            androidx.compose.material3.Text("Userscripts")
+                        },
+                        text = {
+                            androidx.compose.material3.Text(message)
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    app.userscriptEngine.clearMessage()
+                                },
+                            ) {
+                                androidx.compose.material3.Text("OK")
+                            }
+                        },
+                    )
+                }
+                permissionRequest?.let { request ->
+                    ScriptPermissionDialog(
+                        request = request,
+                        onChoice = { choice ->
+                            app.userscriptEngine.resolvePermission(
+                                request.id, choice,
+                            )
+                        },
                     )
                 }
 
