@@ -152,4 +152,13 @@ and native-messaging paths.
 
 ## CI outcome
 
-Recorded after the final Phase 3 run.
+Green 2027-01-01: run 53181416761, commit eacd7bb (51 goldens:
+35 prior + 16 scraper). Failures fixed on the way: item-pattern
+matching accepted /video/{id}/extra as the item (now only a
+trailing slash/query/fragment may follow the ID), a wrong
+relative-URL expectation in the HTML parser test, config-card
+"Discard resume" clipping (action row now wraps), duplicated
+"Paused — Paused" crawl subtitle, and a contradictory dry-run
+empty-sample line. Unit tests, lint, screenshot verify, and
+debug APK assembly all pass; device/real-site behavior remains
+unproven as listed above.
