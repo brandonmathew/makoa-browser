@@ -2,7 +2,7 @@
 
 Date: 2027-01-01. Scope: tabs, bookmarks, Tor UX, bridges,
 security levels, hardening, screenshot-QA CI fix. CI outcome is
-recorded at the bottom once the final Phase 1 run is green.
+recorded at the bottom.
 **CI green proves compile/tests/screenshots only** — Tor routing,
 Gecko behavior, IPtProxy transports, and every pref taking effect
 remain device-unproven until an S25 run. Brandon receives one
@@ -110,5 +110,17 @@ SAF save folder, progress/pause/resume, partial-file handling.
 
 ## CI outcome
 
-<!-- Filled in after the final Phase 1 CI run. -->
-Pending.
+**Green:** run 53172582953
+(https://github.com/brandonmathew/makoa-browser/actions/runs/53172582953),
+commit `9b8b440` — lint, screenshot verify against committed
+goldens (before record), unit tests + screenshot record, debug
+APK build all success. 24 reviewed S25-profile goldens committed
+under `app/screenshots/` (light/dark, fontScale 1.0/1.3).
+
+Failures fixed on the way: missing `dp` import in SettingsScreen
+(compile), find-in-page flag literals replaced with the verified
+`GeckoSession.FINDER_FIND_*` constants (lint WrongConstant; also
+corrected the values — forward=0, backwards=1), media dialog
+compacted, settings captures scrolled so bridge/error/diagnostics
+states are actually visible. Intermediate runs failed only at the
+new final gate while goldens were being reviewed — by design.
