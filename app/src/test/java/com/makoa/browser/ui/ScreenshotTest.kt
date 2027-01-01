@@ -1,5 +1,14 @@
 package com.makoa.browser.ui
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
@@ -1046,9 +1055,33 @@ class ScreenshotTest {
         }
 
     @Test
-    fun scriptsManagerDarkFont13UrlDialog() =
+    fun scriptsManagerDarkFont13() =
         capture("scripts_manager_dark_font13", true, 1.3f) {
-            scriptManager(listOf(sampleScript()), urlDialog = true)
+            scriptManager(listOf(sampleScript()))
+        }
+
+    // Dialog window + focused text field never idles under
+    // Roborazzi (cursor blink), so the dialog body is captured
+    // directly; the AlertDialog shell matches the permission
+    // dialog golden.
+    @Test
+    fun scriptInstallUrlDialogDark() =
+        capture("script_install_url_dialog_dark", true, 1.0f) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+            ) {
+                Text(
+                    text = "Install from URL",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Spacer(Modifier.height(16.dp))
+                InstallUrlDialogBody(
+                    url = "https://example.com/enhancer.user.js",
+                    onUrlChange = {},
+                )
+            }
         }
 
     @Test

@@ -65,6 +65,36 @@ import com.makoa.browser.userscripts.ScriptStorageRecord
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+fun InstallUrlDialogBody(
+    url: String,
+    onUrlChange: (String) -> Unit,
+) {
+    Column {
+        Text(
+            text = "Fetched over Tor only. You will review " +
+                "the script, grants and @require files " +
+                "before it installs.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Spacer(Modifier.height(MakoaSpacing.sm))
+        OutlinedTextField(
+            value = url,
+            onValueChange = onUrlChange,
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Script URL") },
+            placeholder = {
+                Text(
+                    "https://example.com/script.user.js",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+        )
+    }
+}
+
+@Composable
 fun ScriptManagerScreen(
     scripts: List<InstalledScript>,
     torReady: Boolean,
@@ -152,29 +182,10 @@ fun ScriptManagerScreen(
             onDismissRequest = { urlDialogVisible = false },
             title = { Text("Install from URL") },
             text = {
-                Column {
-                    Text(
-                        text = "Fetched over Tor only. You will " +
-                            "review the script, grants and " +
-                            "@require files before it installs.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Spacer(Modifier.height(MakoaSpacing.sm))
-                    OutlinedTextField(
-                        value = installUrl,
-                        onValueChange = { installUrl = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Script URL") },
-                        placeholder = {
-                            Text(
-                                "https://example.com/script.user.js",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                    )
-                }
+                InstallUrlDialogBody(
+                    url = installUrl,
+                    onUrlChange = { installUrl = it },
+                )
             },
             confirmButton = {
                 TextButton(
