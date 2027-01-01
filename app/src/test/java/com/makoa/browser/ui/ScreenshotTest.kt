@@ -1574,7 +1574,7 @@ class ScreenshotTest {
                         kind = MediaKind.HLS,
                         fileName = "382985.mp4",
                         status = DownloadStatus.FINALIZING,
-                        downloadedBytes = 52_000_000,
+                        bytesDownloaded = 52_000_000,
                         totalBytes = 52_000_000,
                     ),
                 ),
