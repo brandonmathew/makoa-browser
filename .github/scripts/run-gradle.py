@@ -24,9 +24,21 @@ if code != 0:
                     lines.append("LINT " + l.rstrip())
         except OSError:
             pass
-    hits = [l for l in lines if pat.search(l) or l.startswith("LINT ")]
+    # Unit-test failure detail lives in JUnit XML reports.
+    import xml.etree.ElementTree as ET
+    for report in glob.glob("app/build/test-results/**/TEST-*.xml", recursive=True):
+        try:
+            for case in ET.parse(report).getroot().iter("testcase"):
+                for fail in list(case):
+                    if fail.tag in ("failure", "error"):
+                        detail = (fail.get("message") or "") + " " + (fail.text or "")
+                        first = " ".join(detail.split())[:700]
+                        lines.append(f"TEST {case.get('classname')} {case.get('name')}: {first}")
+        except Exception:
+            pass
+    hits = [l for l in lines if pat.search(l) or l.startswith(("LINT ", "TEST "))]
     # Annotation display is capped; lint detail lines first.
-    lint_hits = [l for l in hits if l.startswith("LINT ") and " Error:" in l]
+    lint_hits = [l for l in hits if l.startswith("TEST ") or (l.startswith("LINT ") and " Error:" in l)]
     shown = (lint_hits + [l for l in hits if l not in lint_hits])[:40] if hits else lines[-40:]
     for l in shown:
         esc = l.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")

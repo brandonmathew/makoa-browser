@@ -12,11 +12,11 @@ package com.makoa.browser.crash
 object Redactor {
 
     private val urlRegex = Regex("""(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>)\]]+""")
-    private val onionRegex = Regex("""(?i)\b[a-z2-7]{16,56}\.onion\b[^\s"'<>)\]]*""")
+    private val onionRegex = Regex("""(?i)\b[a-z2-7]{16,}\.onion\b[^\s"'<>)\]]*""")
     private val wwwRegex = Regex("""(?i)\bwww\.[^\s"'<>)\]]+""")
     private val emailRegex = Regex("""(?i)\b[^\s@]+@[^\s@]+\.[^\s@]+\b""")
     // Long base64/hex-looking tokens (cookies, auth material, keys).
-    private val tokenRegex = Regex("""\b[A-Za-z0-9+/=_-]{40,}\b""")
+    private val tokenRegex = Regex("""(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{40,}={0,2}\b""")
 
     fun redact(text: String): String {
         var out = text

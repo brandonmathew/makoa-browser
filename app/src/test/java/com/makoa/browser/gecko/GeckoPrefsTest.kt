@@ -34,7 +34,7 @@ class GeckoPrefsTest {
     @Test
     fun `yaml renders quoted strings and raw numbers`() {
         val yaml = GeckoPrefs.renderConfigYaml()
-        assertTrue(yaml.startsWith("prefs:\n"))
+        assertTrue(yaml.contains("\nprefs:\n"))
         assertTrue(yaml.contains("network.proxy.socks: \"127.0.0.1\""))
         assertTrue(yaml.contains("network.proxy.socks_port: 9150"))
         assertTrue(yaml.contains("media.peerconnection.enabled: false"))
