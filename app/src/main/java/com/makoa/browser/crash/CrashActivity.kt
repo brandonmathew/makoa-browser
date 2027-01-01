@@ -124,15 +124,15 @@ fun CrashScreen(
             Spacer(Modifier.height(MakoaSpacing.md))
             Row(modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(onClick = onCopy, modifier = Modifier.weight(1f)) {
-                    Text("Copy")
+                    Text("Copy", maxLines = 1, softWrap = false)
                 }
                 Spacer(Modifier.padding(horizontal = MakoaSpacing.xs))
                 OutlinedButton(onClick = onShare, modifier = Modifier.weight(1f)) {
-                    Text("Share")
+                    Text("Share", maxLines = 1, softWrap = false)
                 }
                 Spacer(Modifier.padding(horizontal = MakoaSpacing.xs))
                 Button(onClick = onRestart, modifier = Modifier.weight(1f)) {
-                    Text("Restart")
+                    Text("Restart", maxLines = 1, softWrap = false)
                 }
             }
         }

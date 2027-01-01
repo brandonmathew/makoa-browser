@@ -102,7 +102,7 @@ fun MakoaShell(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     shape = RoundedCornerShape(28.dp),
-                    placeholder = { Text("Search DuckDuckGo or enter address") },
+                    placeholder = { Text("Search or enter address", maxLines = 1) },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Filled.Lock,

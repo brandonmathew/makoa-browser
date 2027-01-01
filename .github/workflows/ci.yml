@@ -81,7 +81,7 @@ jobs:
           set -e
           rm -rf /tmp/shots-review && mkdir -p /tmp/shots-review
           find . -path ./.git -prune -o -name '*.png' -print > /tmp/pngs.txt || true
-          sed 's/^/::error::png: /' /tmp/pngs.txt
+          sed 's/^/::notice::png: /' /tmp/pngs.txt
           while IFS= read -r f; do cp "$f" /tmp/shots-review/; done < /tmp/pngs.txt
           ls -la /tmp/shots-review
           test -n "$(ls /tmp/shots-review/*.png 2>/dev/null)"
