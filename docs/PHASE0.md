@@ -1,12 +1,13 @@
 # Phase 0 — spike findings, pinned versions, open risks
 
 Date: 2027-01-01. Scope: prove the risky APIs/dependencies with a
-minimal but real scaffold. **Nothing here has compiled yet** — the
-authoring VM cannot run the Gradle daemon (localhost TCP is reset
-by the platform), so the first CI run is the real compile test, and
-the first device run is the real behavior test. This document
-separates what was verified from primary sources, what is wired
-but unproven, and what is deliberately deferred.
+minimal but real scaffold. **CI is green** (see CI outcome below):
+the scaffold compiles, lints, unit tests pass, screenshots record
+and verify against committed goldens, and a debug APK builds.
+That proves compile/test only — the first device run is still the
+real behavior test. This document separates what was verified
+from primary sources, what is wired but unproven, and what is
+deliberately deferred.
 
 ## Pinned versions (verified 2027-01-01)
 
@@ -29,8 +30,10 @@ AAR contents — not search-result snippets.
 
 ### Forced choices
 
-- **compileSdk 37** is forced: both the GeckoView 162 and
-  tor-android 0.4.9.18.1 AARs declare `minCompileSdk=37`.
+- **compileSdk 37.2** is forced: GeckoView 162 and tor-android
+  0.4.9.18.1 declare `minCompileSdk=37`, and tor-android also
+  declares `minCompileMinorSdk=2` (found by CI AAR-metadata
+  check). CI installs `platforms;android-37.2`.
   **targetSdk stays 36** for Phase 0 — opting into Android 17
   target behavior is a separate, deliberate step.
 - **minSdk 26** is GeckoView's floor. **arm64-v8a only** (target
@@ -127,6 +130,46 @@ are goldens committed under `app/screenshots/`, at which point CI
 also runs `verifyRoborazziDebug`. Unreviewed goldens are never
 rubber-stamped.
 
+## CI outcome (2027-01-01)
+
+Green runs: 53162506752 (first green, commit 44bdd8b),
+53165814167, 53166401910, and 53167056805 (commit 76b6e77,
+screenshots reviewed from this run). Workflow: lint, unit tests +
+`recordRoborazziDebug`, `verifyRoborazziDebug` once goldens
+exist, debug APK (arm64-v8a, debug signing only), artifact
+uploads, and publishing recorded screenshots to the throwaway
+`screenshots-review` branch (artifact download requires auth,
+which blocked visual QA from the authoring VM; the branch is
+fetchable over git). Record step uses `--no-build-cache` —
+a cached record task produced no screenshot files.
+
+Failures fixed on the way (each a root-cause fix, nothing
+disabled): SDK package name `platforms;android-37.0`/`.2`
+(plain `android-37` does not exist); compileSdk 37.2 for
+tor-android `minCompileMinorSdk`; lint `UnsafeOptInUsageError`
+false positive on the experimental Gecko pref API (Kotlin
+`@OptIn` present; targeted `@SuppressLint` with comment);
+Maven Central HTTP 429s in CI (Google Maven Central mirror
+preferred in `settings.gradle.kts`); screenshot-test helper
+missing `@Composable`; redactor onion/token regexes and a YAML
+header assertion; Robolectric SDK 36 sandbox needs JDK 21 in CI
+(app still compiles to Java 17); Compose test rule needs
+`ui-test-manifest` (debug) for `ComponentActivity`. CI surfaces
+Gradle/lint/JUnit error lines as annotations
+(`.github/scripts/run-gradle.py`) because unauthenticated job
+logs return 403.
+
+Screenshot QA: all 9 screenshots (shell Tor
+starting/connected/error + crash screen; light/dark; fontScale
+1.0/1.3; 1080×2340) were visually inspected. Fixes from review:
+address placeholder shortened to one line ("Search or enter
+address" — DuckDuckGo remains the search engine; the long
+placeholder wrapped and inflated the field), crash-screen
+buttons never wrap, and Restart is full-width below Copy/Share
+(it clipped at fontScale 1.3). Reviewed goldens are committed
+under `app/screenshots/`; CI verifies against them.
+
+
 ## What is proven vs unproven
 
 **Verified locally (no Gradle):** file structure; XML/JSON
@@ -137,10 +180,10 @@ pure-logic unit tests written for redaction, media classification,
 address resolution, torrc generation, bootstrap parsing, and
 Gecko prefs (written, not yet run).
 
-**Unproven until CI:** that any of this compiles — AGP 9 built-in
-Kotlin, Compose BOM 2026.12, experimental Gecko pref API usage,
-Roborazzi/Robolectric qualifier syntax, and the setup-android
-package string are the most likely first failures.
+**Proven by CI:** it compiles (AGP 9 built-in Kotlin, Compose
+BOM 2026.12, experimental Gecko pref API), lint passes, unit
+tests pass, screenshot tests record/verify at the S25 profile,
+and the debug APK assembles.
 
 **Unproven until device:** Tor bootstrap + SOCKS pinning against
 the library defaults; Gecko actually using the proxy prefs (and
@@ -170,11 +213,11 @@ S25 density confirmation; APK size/installability.
 
 ## Next step
 
-Push this scaffold to `brandonmathew/makoa-browser` and let CI
-run. Fix compile errors in the open (they are expected on a first
-push of this many new APIs), review the uploaded S25 screenshots
-before committing any goldens, then do the first device run
-against the diagnostics card: Tor bootstrap %, proxy-prefs
-verified = yes, bridge installed, content-script proof counting,
-script injection proof received, media badge counting on a media
-page. Only then start Phase 1.
+First device run on the S25 against the diagnostics card: Tor
+bootstrap %, proxy-prefs verified = yes, bridge installed,
+content-script proof counting, script injection proof received,
+media badge counting on a media page, crash handler behavior,
+and confirming the actual display density. Only then start
+Phase 1. (Brandon receives one finished v1 APK, not incremental
+test builds — device proof is internal validation, not a
+delivery.)
