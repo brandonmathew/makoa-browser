@@ -34,21 +34,21 @@ jobs:
           packages: "platforms;android-37.0 build-tools;36.0.0"
 
       - name: Lint
-        run: ./gradlew lintDebug --stacktrace
+        run: python3 .github/scripts/run-gradle.py lintDebug --stacktrace
 
       # Record mode runs the unit tests plus the Roborazzi
       # screenshot tests and writes the S25-profile screenshots for
       # visual review. Once goldens are reviewed and committed under
       # app/screenshots/, the verify step below enforces them.
       - name: Unit tests + record screenshots
-        run: ./gradlew recordRoborazziDebug --stacktrace
+        run: python3 .github/scripts/run-gradle.py recordRoborazziDebug --stacktrace
 
       - name: Verify screenshots against committed goldens
         if: hashFiles('app/screenshots/*.png') != ''
-        run: ./gradlew verifyRoborazziDebug --stacktrace
+        run: python3 .github/scripts/run-gradle.py verifyRoborazziDebug --stacktrace
 
       - name: Build debug APK (arm64-v8a, debug signing only)
-        run: ./gradlew assembleDebug --stacktrace
+        run: python3 .github/scripts/run-gradle.py assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v7.0.2
