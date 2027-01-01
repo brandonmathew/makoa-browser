@@ -127,7 +127,8 @@ object DownloadFormat {
     }
 
     fun speed(bytesPerSec: Long): String =
-        if (bytesPerSec <= 0) "" else "${bytes(bytesPerSec)}/s"
+        // Non-breaking space so "850 KB/s" never wraps mid-unit.
+        if (bytesPerSec <= 0) "" else "${bytes(bytesPerSec).replace(' ', '\u00A0')}/s"
 
     fun eta(seconds: Long?): String {
         if (seconds == null || seconds < 0) return ""
