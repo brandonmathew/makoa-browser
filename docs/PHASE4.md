@@ -185,4 +185,12 @@ decision, final APK + S25 acceptance checklist.
 
 ## CI outcome
 
-Pending first Phase 4 push.
+Green: run 53186136746
+(https://github.com/brandonmathew/makoa-browser/actions/runs/53186136746)
+on commit e804dd2 — compile, lint, unit tests, screenshot
+verify against 67 committed goldens (51 prior + 16 new,
+all visually reviewed), debug APK assembly. Earlier Phase 4
+runs failed only on missing new goldens and one Roborazzi
+idle timeout capturing the install-URL dialog window (focused
+text-field cursor blink); fixed by capturing the dialog body
+on a themed surface. No tests or lint were disabled.
