@@ -35,14 +35,40 @@ android {
         }
     }
 
+    // Stable release signing (approved 2027-01-01): keystore +
+    // passwords come ONLY from environment variables (GitHub
+    // Actions secrets in CI, owner's backup locally) — never from
+    // this repo. When the env is absent the release build type is
+    // left unsigned rather than failing configuration, so debug
+    // CI stays green before secrets are entered.
+    val releaseKeystorePath = System.getenv("MAKOA_KEYSTORE_PATH")
+    val releaseKeystorePassword = System.getenv("MAKOA_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = System.getenv("MAKOA_KEY_ALIAS")
+    val releaseKeyPassword = System.getenv("MAKOA_KEY_PASSWORD")
+    val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
+        !releaseKeystorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
-            // CI debug signing only. A stable release keystore
-            // (GitHub secret + owner backup) is still an open decision;
-            // no keystore or secret is committed to this repo.
             isMinifyEnabled = false
         }
         release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

@@ -6,14 +6,25 @@ signed APK is produced, and how updates work after.
 
 ## Decisions needed from Brandon
 
-1. **Stable signing keystore.** Until this exists, CI builds
-   are debug-signed and signatures can change between builds,
-   forcing uninstall/reinstall and losing scripts/configs.
-   Recommended: generate a release keystore, store it in
-   GitHub Actions secrets (base64 + passwords), Brandon keeps
-   an offline backup. Losing the keystore means future APKs
-   cannot update the installed app. Needs Brandon's explicit
-   go-ahead; no keystore has been generated.
+1. **Stable signing keystore — DONE 2027-01-01** (Brandon
+   approved: "Generate keystore, store in GitHub secrets, send
+   me backup"). RSA 4096, alias `makoa`, validity 10000 days,
+   DN `CN=Makoa Browser, O=Makoa, C=US` (no personal info).
+   Cert SHA-256 fingerprint:
+   `AB:15:DC:F5:79:18:8C:CE:82:14:C4:65:D8:EE:23:73:B3:89:78:4A:AA:FC:44:DE:25:F0:71:C1:5F:65:56:FE`
+   Backup zip (keystore + README with passwords) delivered to
+   Brandon to keep offline; losing it means future APKs cannot
+   update the installed app. GitHub Actions secret names:
+   `MAKOA_KEYSTORE_BASE64`, `MAKOA_KEYSTORE_PASSWORD`,
+   `MAKOA_KEY_ALIAS`, `MAKOA_KEY_PASSWORD`. Signing config reads
+   `MAKOA_KEYSTORE_PATH`/`MAKOA_KEYSTORE_PASSWORD`/
+   `MAKOA_KEY_ALIAS`/`MAKOA_KEY_PASSWORD` from the environment
+   only; CI decodes the base64 secret to a temp file outside the
+   workspace, builds `assembleRelease`, verifies with
+   `apksigner`, reports size + SHA-256, uploads the release APK,
+   and deletes the decoded keystore. If secrets are absent CI
+   skips release steps with a notice and stays green on debug.
+   No keystore/password material is in this repo.
 2. **Final app icon.** Placeholder adaptive icon ships now.
    Options discussed: makoa shark, honu, abstract mark.
    Brandon picks (or supplies artwork — placed byte-identical,
@@ -30,14 +41,15 @@ signed APK is produced, and how updates work after.
    not imposed; it would also block Brandon's own screenshots.
    Decide yes/no.
 
-## Producing the final APK (once keystore approved)
+## Producing the final APK
 
-1. Add signing config reading keystore path/passwords from
-   environment (CI secrets), never from the repo.
-2. CI builds `assembleRelease` (arm64-v8a), reports size +
-   SHA-256, uploads the APK artifact.
-3. Verify signature with `apksigner verify`, install-test the
-   exact artifact, run docs/ACCEPTANCE.md on the S25.
+1. Enter the four `MAKOA_*` secrets in GitHub Actions (values
+   are in Brandon's backup README / local release-secrets).
+2. CI builds `assembleRelease` (arm64-v8a), verifies with
+   `apksigner verify`, reports size + SHA-256, uploads the
+   signed APK artifact.
+3. Install-test the exact artifact, run docs/ACCEPTANCE.md on
+   the S25.
 4. Deliver that one APK to Brandon with its SHA-256.
 
 R8/minify stays off: native libraries (GeckoView, Tor,

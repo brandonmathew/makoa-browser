@@ -20,6 +20,8 @@ captures/
 *.keystore
 *.jks
 keystore.properties
+*keystore-base64*
+release-secrets/
 
 # Personal data: site configs, userscripts, crash logs, downloads.
 # These belong on-device only and must never enter this public repo.
