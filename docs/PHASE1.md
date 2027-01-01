@@ -87,7 +87,7 @@ lint, unit tests, screenshot record/verify, debug APK assembly.
 **Unproven until device:** everything behavioral — Tor bootstrap
 with/without bridges, IPtProxy transport start + port allocation,
 Gecko actually proxying, prefs existing/taking effect in 162,
-extension script blocking, find-in-page flag values, tab session
+extension script blocking, tab session
 lifecycle, Room on-device, S25 density confirmation.
 
 ## Blockers / open decisions (unchanged)

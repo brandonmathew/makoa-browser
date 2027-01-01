@@ -234,10 +234,13 @@ class GeckoEngine(
             }
             return
         }
-        // Finder flags follow Gecko's convention (forward=1,
-        // backwards=2); SessionFinder.find(query, flags) verified in
-        // the 162 AAR, flag values are device-unproven.
-        val flags = if (forward) 1 else 2
+        // Flag constants verified in the 162 AAR via javap:
+        // FINDER_FIND_FORWARD=0, FINDER_FIND_BACKWARDS=1.
+        val flags = if (forward) {
+            GeckoSession.FINDER_FIND_FORWARD
+        } else {
+            GeckoSession.FINDER_FIND_BACKWARDS
+        }
         session.finder.find(query, flags).accept(
             { result ->
                 if (result != null) {
