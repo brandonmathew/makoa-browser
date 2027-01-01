@@ -113,4 +113,7 @@ dependencies {
     testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.roborazzi)
     testImplementation(libs.roborazzi.compose)
+    // createComposeRule launches ComponentActivity; its manifest
+    // entry comes from ui-test-manifest (debug builds only).
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
