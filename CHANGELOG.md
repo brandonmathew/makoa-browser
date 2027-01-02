@@ -21,6 +21,16 @@ Proven New Identity defects:
 - No circuit-established confirmation, no result surfaced;
   clear/tab-reset happened before NEWNYM with loads ungated
   in between.
+- Storage clear was incomplete vs Tor Browser New Identity:
+  ClearFlags.SITE_DATA excludes AUTH_SESSIONS, all sessions
+  shared one private storage context (async teardown could
+  resurrect quota cookies/storage into the fresh tab), and
+  captured download Cookie headers survived rotation. For a
+  site whose free-view quota is keyed on client state, that
+  is exactly the state that must die. Now: close all tabs,
+  bump storage-context generation (contextId per identity),
+  clearData(ALL) + old session context, drop captured
+  download headers, fresh tab in the new partition.
 - Collect could target the about:blank tab after reset:
   "Missing host permission for the tab" page-snapshot errors
   repeated in the device log.

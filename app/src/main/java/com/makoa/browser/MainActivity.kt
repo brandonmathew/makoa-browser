@@ -390,6 +390,7 @@ class MainActivity : ComponentActivity() {
                     // browsing resumes. Result in Diagnostics.
                     lifecycleScope.launch {
                         app.torController.newIdentity {
+                            app.downloadEngine.clearTransientHeaders()
                             val cleared =
                                 kotlinx.coroutines.CompletableDeferred<Unit>()
                             app.geckoEngine.clearSiteDataAndResetTabs {

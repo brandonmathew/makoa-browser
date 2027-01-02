@@ -4,6 +4,8 @@ package com.makoa.browser.gecko
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.makoa.browser.crash.CrashLog
 import com.makoa.browser.crash.Redactor
 import com.makoa.browser.media.DetectedMedia
@@ -190,6 +192,16 @@ class GeckoEngine(
      * definitively fails, so browsing never deadlocks on it.
      */
     private val pendingLoads = mutableMapOf<Long, String>()
+
+    /**
+     * Storage context generation. Every session in one identity
+     * shares contextId "makoa-identity-<gen>"; New Identity
+     * bumps the generation so the fresh tab gets a brand-new
+     * storage partition even if a clear misses something or an
+     * old private session tears down asynchronously. Quota
+     * state keyed on cookies/storage cannot ride across.
+     */
+    @Volatile private var identityGeneration = 0
     private var extensionInstallFailed = false
 
     fun sessionFor(tabId: Long): GeckoSession? = sessions[tabId]
@@ -323,6 +335,7 @@ class GeckoEngine(
         val session = GeckoSession(
             GeckoSessionSettings.Builder()
                 .usePrivateMode(true)
+                .contextId("makoa-identity-$identityGeneration")
                 .useTrackingProtection(true)
                 .allowJavascript(level != SecurityLevel.SAFEST)
                 .suspendMediaWhenInactive(true)
@@ -690,12 +703,21 @@ class GeckoEngine(
     // --- New identity -------------------------------------------------
 
     /**
-     * Clears cookies/storage/cache/permissions and resets all tabs.
-     * Caller coordinates NEWNYM; order is clear-then-NEWNYM-then-
-     * fresh tab so no old state rides the new circuits.
+     * Tor Browser New Identity equivalent, storage side:
+     * close ALL tabs first (a live page rewrites cookies/
+     * storage on unload/interval and open sessions
+     * re-accumulate cleared data — StorageController docs),
+     * bump the storage-context generation, clear EVERYTHING
+     * (ClearFlags.ALL: cookies, DOM storage/IndexedDB, caches
+     * incl. ETag validators, auth sessions, permissions, site
+     * settings, HSTS/EME via SITE_DATA mapping), clear the old
+     * session context explicitly, then one fresh tab.
+     * SITE_DATA alone excluded AUTH_SESSIONS (proven gap).
+     * Caller (TorController) gates loads and does NEWNYM.
      */
     fun clearSiteDataAndResetTabs(onDone: () -> Unit = {}) {
         pendingLoads.clear()
+        val oldContext = "makoa-identity-$identityGeneration"
         sessions.values.forEach { session ->
             notifyTabActive(session, false)
             runCatching { session.stop() }
@@ -703,6 +725,7 @@ class GeckoEngine(
             runCatching { session.close() }
         }
         sessions.clear()
+        identityGeneration++
         _state.update {
             it.copy(
                 tabsState = it.tabsState.resetAll(),
@@ -711,15 +734,41 @@ class GeckoEngine(
                 lastError = null,
             )
         }
+        CrashLog.logError(
+            appContext, "identity",
+            "tabs closed; storage context $oldContext -> " +
+                "makoa-identity-$identityGeneration; clearing ALL",
+        )
         val finish = {
             openSessionFor(_state.value.activeTab.id)
             setActiveSession(_state.value.activeTab.id)
+            CrashLog.logError(
+                appContext, "identity",
+                "storage cleared; fresh tab in new context",
+            )
             onDone()
         }
         if (::runtime.isInitialized) {
-            runtime.storageController
-                .clearData(StorageController.ClearFlags.SITE_DATA)
-                .accept({ finish() }, { finish() })
+            // Let closed sessions finish tearing down before
+            // clearing, so nothing resurrects into the new
+            // context. Loads are gated by TorController meanwhile.
+            Handler(Looper.getMainLooper()).postDelayed({
+                runCatching {
+                    runtime.storageController
+                        .clearDataForSessionContext(oldContext)
+                }
+                runtime.storageController
+                    .clearData(StorageController.ClearFlags.ALL)
+                    .accept({ finish() }, { error ->
+                        CrashLog.logError(
+                            appContext, "identity",
+                            "clearData ALL failed: " +
+                                (error?.javaClass?.simpleName
+                                    ?: "unknown"),
+                        )
+                        finish()
+                    })
+            }, 500)
         } else {
             finish()
         }

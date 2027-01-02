@@ -55,6 +55,14 @@ class DownloadEngine(
     private val speeds = mutableMapOf<Long, Long>()
     /** Captured Referer/Cookie per download; memory only. */
     private val transientHeaders = mutableMapOf<Long, DownloadHeaders>()
+
+    /**
+     * New Identity: captured page-session Cookie headers must
+     * not replay after rotation (quota state could ride them).
+     */
+    fun clearTransientHeaders() {
+        synchronized(transientHeaders) { transientHeaders.clear() }
+    }
     /** Live phase label per active download (connecting etc.). */
     private val phaseDetail = mutableMapOf<Long, String>()
     private val lastProgressAtMs = mutableMapOf<Long, Long>()

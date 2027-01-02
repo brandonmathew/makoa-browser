@@ -596,7 +596,7 @@ class ScraperController(
     private fun navigatorFor(config: SiteConfig): CrawlNavigator =
         when (config.crawlMode) {
             CrawlMode.VISIBLE_TAB -> VisibleTabNavigator(gecko) { message ->
-                CrashLog.logError(context, "scraper", message)
+                CrashLog.logError(appContext, "scraper", message)
             }
             CrawlMode.BACKGROUND_FETCH -> BackgroundFetchNavigator(
                 isTorReady = isTorReady,

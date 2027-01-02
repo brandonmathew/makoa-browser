@@ -118,6 +118,7 @@ class MakoaApp : Application() {
                 // returns once clean circuits are established
                 // (or Tor restarted). No ungated window.
                 torController.newIdentity {
+                    downloadEngine.clearTransientHeaders()
                     val cleared = CompletableDeferred<Unit>()
                     geckoEngine.clearSiteDataAndResetTabs {
                         cleared.complete(Unit)
@@ -144,6 +145,7 @@ class MakoaApp : Application() {
             socksPort = { TorConfig.SOCKS_PORT },
             rotateIdentity = {
                 torController.newIdentity {
+                    downloadEngine.clearTransientHeaders()
                     val cleared = CompletableDeferred<Unit>()
                     geckoEngine.clearSiteDataAndResetTabs {
                         cleared.complete(Unit)
