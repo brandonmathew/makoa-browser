@@ -45,8 +45,16 @@ signed APK is produced, and how updates work after.
 
 1. Enter the four `MAKOA_*` secrets in GitHub Actions (values
    are in Brandon's backup README / local release-secrets).
-   **Done: Brandon entered the secrets on 2027-01-01.** Signed
-   release build pending CI verification.
+   **Done: Brandon entered the secrets on 2027-01-01. Signed
+   release verified in CI** — run
+   https://github.com/brandonmathew/makoa-browser/actions/runs/53221711794
+   (commit `49f2596`): release steps ran (not skipped),
+   `assembleRelease` + `apksigner verify` success,
+   `makoa-browser-release-apk` artifact uploaded.
+   Release APK: 122,739,301 bytes, SHA-256
+   `d58aef702a6df5e339a29579a0965259d5a749a08df6abe6bbaefdd1f300c3f0`,
+   cert SHA-256 fingerprint
+   `AB:15:DC:F5:79:18:8C:CE:82:14:C4:65:D8:EE:23:73:B3:89:78:4A:AA:FC:44:DE:25:F0:71:C1:5F:65:56:FE`.
    Note: the keystore is PKCS12, which has a single password —
    the key entry is encrypted with the store password and any
    distinct key password is ignored by keytool at generation.
