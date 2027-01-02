@@ -623,7 +623,7 @@ class ScraperController(
                             continue
                         }
                         val bytes = downloads.items.value
-                            .sumOf { it.downloadedBytes }
+                            .sumOf { it.bytesDownloaded }
                         val signature = "${prog.phase}:${prog.page}:" +
                             "${prog.itemIndex}:${prog.currentId}:" +
                             "${prog.saved}:${prog.awaiting}:$bytes"

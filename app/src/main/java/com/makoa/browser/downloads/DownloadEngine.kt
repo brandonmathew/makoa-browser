@@ -290,7 +290,7 @@ class DownloadEngine(
         while (true) {
             val record = dao.byId(id) ?: return null
             val status = DownloadStatus.fromName(record.status)
-            val signature = "${record.status}:${record.downloadedBytes}"
+            val signature = "${record.status}:${record.bytesDownloaded}"
             if (signature != lastSignature) {
                 lastSignature = signature
                 lastChangeAt = System.currentTimeMillis()
