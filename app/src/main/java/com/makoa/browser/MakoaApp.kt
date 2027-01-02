@@ -18,7 +18,6 @@ import com.makoa.browser.userscripts.UserscriptDatabase
 import com.makoa.browser.userscripts.UserscriptEngine
 import com.makoa.browser.userscripts.UserscriptRepository
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.makoa.browser.tor.TorConfig
 import com.makoa.browser.tor.TorController
@@ -114,20 +113,16 @@ class MakoaApp : Application() {
             isTorReady = { torController.state.value.isReady },
             socksPort = { TorConfig.SOCKS_PORT },
             rotateIdentity = {
-                // Clear state first, then NEWNYM, then wait for Tor
-                // to be usable again before the crawl continues.
-                val cleared = CompletableDeferred<Unit>()
-                geckoEngine.clearSiteDataAndResetTabs {
-                    cleared.complete(Unit)
-                }
-                cleared.await()
-                torController.newIdentity()
-                var waitedMs = 0
-                while (!torController.state.value.isReady &&
-                    waitedMs < 60_000
-                ) {
-                    delay(500)
-                    waitedMs += 500
+                // TorController gates loads, waits out the NEWNYM
+                // rate limit, clears state, signals, and only
+                // returns once clean circuits are established
+                // (or Tor restarted). No ungated window.
+                torController.newIdentity {
+                    val cleared = CompletableDeferred<Unit>()
+                    geckoEngine.clearSiteDataAndResetTabs {
+                        cleared.complete(Unit)
+                    }
+                    cleared.await()
                 }
             },
         )
@@ -148,18 +143,12 @@ class MakoaApp : Application() {
             isTorReady = { torController.state.value.isReady },
             socksPort = { TorConfig.SOCKS_PORT },
             rotateIdentity = {
-                val cleared = CompletableDeferred<Unit>()
-                geckoEngine.clearSiteDataAndResetTabs {
-                    cleared.complete(Unit)
-                }
-                cleared.await()
-                torController.newIdentity()
-                var waitedMs = 0
-                while (!torController.state.value.isReady &&
-                    waitedMs < 60_000
-                ) {
-                    delay(500)
-                    waitedMs += 500
+                torController.newIdentity {
+                    val cleared = CompletableDeferred<Unit>()
+                    geckoEngine.clearSiteDataAndResetTabs {
+                        cleared.complete(Unit)
+                    }
+                    cleared.await()
                 }
             },
         )

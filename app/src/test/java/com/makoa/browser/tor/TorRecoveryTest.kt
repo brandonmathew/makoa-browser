@@ -40,4 +40,19 @@ class TorRecoveryTest {
         assertTrue(torrc.contains("MaxCircuitDirtiness 600"))
         assertTrue(torrc.contains("MaxClientCircuitsPending 32"))
     }
+
+    @Test
+    fun `newnym spacing waits out the 10s rate limit`() {
+        assertEquals(0L, TorRecoveryPolicy.newnymWaitMs(0L, 100_000L))
+        assertEquals(
+            10_000L,
+            TorRecoveryPolicy.newnymWaitMs(100_000L, 100_000L),
+        )
+        assertEquals(
+            4_000L,
+            TorRecoveryPolicy.newnymWaitMs(100_000L, 106_000L),
+        )
+        assertEquals(0L, TorRecoveryPolicy.newnymWaitMs(100_000L, 110_000L))
+        assertEquals(0L, TorRecoveryPolicy.newnymWaitMs(100_000L, 200_000L))
+    }
 }

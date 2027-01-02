@@ -105,6 +105,8 @@ data class SiteConfig(
     val inaccessibleTimeoutSec: Int = 15,
     /** New Tor identity after this many successful saves; 0 = never. */
     val rotateEverySuccesses: Int = 5,
+    /** Rotate identity + retry on item/page failure (quota). */
+    val rotateOnFailure: Boolean = true,
     val skipExisting: Boolean = true,
     val delayBetweenItemsSec: Int = 0,
     val crawlMode: CrawlMode = CrawlMode.VISIBLE_TAB,

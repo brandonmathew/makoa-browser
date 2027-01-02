@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.torproject.jni.TorService
 import java.io.File
@@ -75,6 +77,13 @@ class TorController(context: Context) {
     val reconnectCount: StateFlow<Int> = _reconnectCount.asStateFlow()
     private val _lastEvent = MutableStateFlow("none yet")
     val lastEvent: StateFlow<String> = _lastEvent.asStateFlow()
+    private val _lastIdentity = MutableStateFlow<IdentityResult?>(null)
+    val lastIdentity: StateFlow<IdentityResult?> =
+        _lastIdentity.asStateFlow()
+    // Identity rotations are serialized: manual, scraper, and
+    // userscript requests must never interleave NEWNYM/clear.
+    private val identityMutex = Mutex()
+    @Volatile private var lastNewnymAtMs = 0L
 
     private fun logEvent(message: String) {
         _lastEvent.value = message
@@ -360,27 +369,145 @@ class TorController(context: Context) {
     }
 
     /**
-     * New Tor identity (fresh circuits). Caller also clears
-     * cookies/storage/tabs; NEWNYM alone does not unlink a session.
+     * New Tor identity, done provably (v1.0.5 audit).
+     *
+     * Proven defects in the old path: state stayed On, so the
+     * crawl/manual caller continued instantly on the old
+     * circuits; NEWNYM rate limiting (one honoured signal per
+     * 10s, extras deferred despite 250 OK) was ignored, so a
+     * second rotation inside the window silently did nothing
+     * yet; no circuit-established confirmation; clear/tab
+     * reset happened before NEWNYM with loads ungated in
+     * between. NEWNYM guarantees only that NEW streams use
+     * clean circuits (existing streams keep theirs; guard is
+     * deliberately unchanged — no DROPGUARDS).
+     *
+     * Order now: gate loads (Starting) -> wait out the NEWNYM
+     * rate-limit window visibly -> clear site data/tabs ->
+     * SIGNAL NEWNYM -> poll circuit-established -> On only
+     * then. Failure restarts Tor and waits for ready; result
+     * is returned and recorded for diagnostics, never silent.
      */
-    suspend fun newIdentity(): Boolean {
+    suspend fun newIdentity(
+        clearState: suspend () -> Unit = {},
+    ): IdentityResult = identityMutex.withLock {
+        val wasOn = _state.value.isReady
+        _state.value = TorState.Starting(
+            summary = "New Tor identity…",
+        )
+        TorForegroundService.updateText(
+            appContext, "New Tor identity…",
+        )
+        val waitMs = TorRecoveryPolicy.newnymWaitMs(
+            lastNewnymAtMs, System.currentTimeMillis(),
+        )
+        if (waitMs > 0) {
+            logEvent(
+                "tor NEWNYM rate-limit wait ${waitMs}ms " +
+                    "(Tor honours one per 10s)",
+            )
+            _state.value = TorState.Starting(
+                summary = "New Tor identity — waiting " +
+                    "${(waitMs + 999) / 1000}s for Tor rate limit…",
+            )
+            delay(waitMs)
+        }
+        runCatching { clearState() }
+            .onFailure {
+                logEvent(
+                    "tor identity clear-state failed: " +
+                        it.javaClass.simpleName,
+                )
+            }
         val control = service?.torControlConnection
-        val ok = control != null && withContext(Dispatchers.IO) {
+        val signalled = control != null && withContext(Dispatchers.IO) {
             runCatching { control.signal("NEWNYM") }.isSuccess
         }
-        if (ok) {
-            logEvent("tor NEWNYM ok (identity rotated)")
-        } else {
-            // Fail closed: never silently continue on old
-            // circuits after a clear. Restart Tor entirely;
-            // callers wait on isReady / crawl gate pauses.
-            logEvent("tor NEWNYM failed; restarting Tor")
-            _state.value = TorState.Starting(
-                summary = "Tor reconnecting…",
+        if (signalled) {
+            lastNewnymAtMs = System.currentTimeMillis()
+            logEvent("tor NEWNYM sent; waiting for clean circuits")
+            val confirmed = waitCircuitEstablished(60_000)
+            if (confirmed) {
+                _state.value = TorState.On(TorConfig.SOCKS_PORT)
+                TorForegroundService.updateText(
+                    appContext, "Tor connected",
+                )
+                startHealthMonitor()
+                val result = IdentityResult(
+                    success = true,
+                    message = "new identity confirmed " +
+                        "(clean circuits established)",
+                )
+                _lastIdentity.value = result
+                logEvent("tor identity: ${result.message}")
+                return@withLock result
+            }
+            logEvent(
+                "tor NEWNYM sent but circuits not established " +
+                    "in 60s; restarting Tor",
             )
+        } else {
+            logEvent(
+                "tor NEWNYM failed (control=" +
+                    (if (control == null) "absent" else "error") +
+                    ", wasOn=$wasOn); restarting Tor",
+            )
+        }
+        // Fail closed: restart Tor entirely and wait for ready
+        // before declaring anything. Fresh daemon = fresh
+        // circuits, so success-via-restart is honest.
+        if (!desiredOn) {
+            desiredOn = true
+            _state.value = TorState.Off
+            start(lastSettings)
+        } else {
             scheduleRecovery("NEWNYM failed", immediate = true)
         }
-        return ok
+        val deadline = System.currentTimeMillis() + 90_000
+        while (System.currentTimeMillis() < deadline) {
+            if (_state.value.isReady) {
+                lastNewnymAtMs = System.currentTimeMillis()
+                val result = IdentityResult(
+                    success = true,
+                    message = "new identity via Tor restart",
+                    viaRestart = true,
+                )
+                _lastIdentity.value = result
+                logEvent("tor identity: ${result.message}")
+                return@withLock result
+            }
+            delay(500)
+        }
+        val result = IdentityResult(
+            success = false,
+            message = "new identity FAILED — Tor did not " +
+                "recover in 90s; browsing stays blocked",
+        )
+        _lastIdentity.value = result
+        logEvent("tor identity: ${result.message}")
+        result
+    }
+
+    /** Poll control port until circuits are established again. */
+    private suspend fun waitCircuitEstablished(
+        timeoutMs: Long,
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        // Give Tor a beat to tear down dirty circuits first;
+        // an instant "1" could be the pre-NEWNYM state.
+        delay(1_500)
+        while (System.currentTimeMillis() < deadline) {
+            val info = withContext(Dispatchers.IO) {
+                runCatching {
+                    service?.getInfo("status/circuit-established")
+                }.getOrNull()
+            }
+            val portOk = runCatching { service?.socksPort }
+                .getOrNull() == TorConfig.SOCKS_PORT
+            if (info?.trim() == "1" && portOk) return true
+            delay(500)
+        }
+        return false
     }
 
     private fun onTorOn() {

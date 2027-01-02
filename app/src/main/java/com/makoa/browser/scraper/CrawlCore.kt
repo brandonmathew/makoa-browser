@@ -74,6 +74,13 @@ data class ItemVisit(
 
 enum class ExistingState { NONE, COMPLETE, PARTIAL }
 
+/** One item attempt outcome; drives failure-identity rotation. */
+enum class ItemOutcome {
+    SAVED, SKIPPED_EXISTING, INACCESSIBLE, NO_MEDIA, FAILED,
+    /** Collect/host-permission failure: page could not be read. */
+    COLLECT_FAILED,
+}
+
 sealed interface SaveOutcome {
     data class Saved(val fileName: String) : SaveOutcome
     data object SkippedExisting : SaveOutcome
@@ -165,6 +172,9 @@ object MediaSelection {
         return scoped.minByOrNull { preference.indexOf(it.kind) }
     }
 }
+
+/** Max failure-triggered identity rotations per item. */
+const val MAX_FAILURE_ROTATIONS_PER_ITEM = 3
 
 /**
  * Sequential crawl state machine. One item at a time, in listing
@@ -307,21 +317,18 @@ class CrawlRunner(
             }
         }
 
-        suspend fun maybeRotate() {
-            val every = config.rotateEverySuccesses
-            if (every <= 0) return
-            if (progress.successesSinceRotation < every) return
+        suspend fun rotateNow(reason: String, message: String) {
             gate()
             emit {
                 it.copy(
                     awaiting = "Rotating Tor identity",
-                    message = "New Tor identity after " +
-                        "${progress.successesSinceRotation} saves",
+                    message = message,
                 )
             }
             log(
-                "scraper rotate config=${config.id} " +
-                    "saved=${progress.saved} rotations=${progress.rotations + 1}",
+                "scraper rotate reason=$reason config=${config.id} " +
+                    "saved=${progress.saved} " +
+                    "rotations=${progress.rotations + 1}",
             )
             rotateIdentity()
             emit {
@@ -334,7 +341,21 @@ class CrawlRunner(
             persist()
         }
 
-        suspend fun processItemOnce(item: ItemLink, page: Int) {
+        suspend fun maybeRotate() {
+            val every = config.rotateEverySuccesses
+            if (every <= 0) return
+            if (progress.successesSinceRotation < every) return
+            rotateNow(
+                reason = "success-quota",
+                message = "New Tor identity after " +
+                    "${progress.successesSinceRotation} saves",
+            )
+        }
+
+        suspend fun processItemOnce(
+            item: ItemLink,
+            page: Int,
+        ): ItemOutcome {
             gate()
             emit {
                 it.copy(
@@ -357,7 +378,7 @@ class CrawlRunner(
                     )
                 }
                 log("scraper skip-existing id=${item.id}")
-                return
+                return ItemOutcome.SKIPPED_EXISTING
             }
             val visit = navigator.openItem(item, config)
             if (stopRequested) throw StopCrawl()
@@ -369,7 +390,21 @@ class CrawlRunner(
                     )
                 }
                 log("scraper inaccessible id=${item.id}")
-                return
+                return ItemOutcome.INACCESSIBLE
+            }
+            if (visit.error != null && visit.media.isEmpty()) {
+                emit {
+                    it.copy(
+                        failed = it.failed + 1,
+                        message = "Could not read ${item.id}: " +
+                            visit.error,
+                    )
+                }
+                log(
+                    "scraper collect-failed id=${item.id} " +
+                        "error=${visit.error}",
+                )
+                return ItemOutcome.COLLECT_FAILED
             }
             val media = MediaSelection.choose(config, visit.media)
             if (media == null) {
@@ -380,7 +415,7 @@ class CrawlRunner(
                     )
                 }
                 log("scraper no-media id=${item.id}")
-                return
+                return ItemOutcome.NO_MEDIA
             }
             emit {
                 it.copy(
@@ -402,6 +437,7 @@ class CrawlRunner(
                         "scraper saved id=${item.id} " +
                             "saved=${progress.saved}",
                     )
+                    return ItemOutcome.SAVED
                 }
                 SaveOutcome.SkippedExisting -> {
                     emit {
@@ -410,6 +446,7 @@ class CrawlRunner(
                             message = "Skipped ${item.id} — already saved",
                         )
                     }
+                    return ItemOutcome.SKIPPED_EXISTING
                 }
                 is SaveOutcome.Failed -> {
                     if (stopRequested) throw StopCrawl()
@@ -419,55 +456,110 @@ class CrawlRunner(
                             message = "Failed ${item.id}: ${outcome.message}",
                         )
                     }
-                    log("scraper failed id=${item.id}")
+                    log(
+                        "scraper failed id=${item.id} " +
+                            "error=${outcome.message}",
+                    )
+                    return ItemOutcome.FAILED
                 }
             }
         }
 
         suspend fun processItem(item: ItemLink, page: Int) {
-            // Tor loss mid-item must not count the item
-            // inaccessible/failed: pause at gate, retry same item.
+            // Failure = quota signal (site free-view quota per
+            // identity): rotate identity immediately and retry
+            // the SAME item, bounded, counts rolled back so a
+            // quota-blocked valid item is never permanently
+            // counted inaccessible/failed/no-media. Tor-loss
+            // retries are separate and also bounded.
             var torRetries = 0
+            var failureRotations = 0
             while (true) {
                 val beforeInaccessible = progress.inaccessible
                 val beforeFailed = progress.failed
-                processItemOnce(item, page)
+                val outcome = processItemOnce(item, page)
+                if (stopRequested) throw StopCrawl()
                 val torLost = !isTorReady()
                 val countedBadly =
                     progress.inaccessible > beforeInaccessible ||
                         progress.failed > beforeFailed
-                if (!torLost || !countedBadly || torRetries >= 5) return
-                torRetries++
-                // Roll back the Tor-caused count; retry exact item.
+                if (torLost && countedBadly && torRetries < 5) {
+                    torRetries++
+                    emit {
+                        it.copy(
+                            inaccessible = beforeInaccessible,
+                            failed = beforeFailed,
+                            message = "Tor reconnecting — crawl " +
+                                "paused, will resume at item " +
+                                item.id,
+                        )
+                    }
+                    log(
+                        "scraper tor-loss retry id=${item.id} " +
+                            "attempt=$torRetries",
+                    )
+                    persist()
+                    gate()
+                    continue
+                }
+                val quotaSignal = outcome == ItemOutcome.NO_MEDIA ||
+                    outcome == ItemOutcome.FAILED ||
+                    outcome == ItemOutcome.COLLECT_FAILED
+                if (!quotaSignal || !config.rotateOnFailure ||
+                    failureRotations >= MAX_FAILURE_ROTATIONS_PER_ITEM
+                ) {
+                    return
+                }
+                failureRotations++
                 emit {
                     it.copy(
                         inaccessible = beforeInaccessible,
                         failed = beforeFailed,
-                        message = "Tor reconnecting — crawl paused, " +
-                            "will resume at item ${item.id}",
+                        awaiting = "Rotating Tor identity",
+                        message = "Quota reached — rotating " +
+                            "identity, retrying item ${item.id} " +
+                            "($failureRotations/" +
+                            "$MAX_FAILURE_ROTATIONS_PER_ITEM)",
                     )
                 }
                 log(
-                    "scraper tor-loss retry id=${item.id} " +
-                        "attempt=$torRetries",
+                    "scraper quota-rotate id=${item.id} " +
+                        "outcome=$outcome " +
+                        "attempt=$failureRotations",
                 )
                 persist()
-                gate()
+                rotateNow(
+                    reason = "failure-quota",
+                    message = "Quota reached — rotating " +
+                        "identity, retrying item ${item.id}",
+                )
             }
         }
-
 
         suspend fun loadListingWithTorRetry(
             url: String,
             config: SiteConfig,
         ): PageSnapshot? {
             var attempt = 0
+            var rotatedForListing = false
             while (true) {
                 gate()
                 val snapshot = navigator.loadListing(url, config)
                 if (snapshot != null) return snapshot
                 attempt++
                 if (attempt > 5) return null
+                if (config.rotateOnFailure && !rotatedForListing &&
+                    attempt >= 2 && isTorReady()
+                ) {
+                    rotatedForListing = true
+                    log("scraper quota-rotate listing attempt=$attempt")
+                    rotateNow(
+                        reason = "listing-failure",
+                        message = "Listing failed — rotating " +
+                            "identity, retrying…",
+                    )
+                    continue
+                }
                 // Null while Tor dropped = pause+retry, never
                 // terminal ERROR. Null with Tor up may be a slow
                 // circuit; bounded retries either way.

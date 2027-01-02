@@ -104,6 +104,8 @@ class MainActivity : ComponentActivity() {
                     .collectAsState()
                 val torLastEvent by app.torController.lastEvent
                     .collectAsState()
+                val lastIdentity by app.torController.lastIdentity
+                    .collectAsState()
                 val browserState by app.geckoEngine.state.collectAsState()
                 val appSettings by app.settingsRepository.settings.collectAsState()
                 val bookmarks by app.bookmarkRepository.observeAll()
@@ -382,10 +384,19 @@ class MainActivity : ComponentActivity() {
                 val isBookmarked = bookmarks.any { it.url == activeTab.url }
 
                 fun newIdentity() {
-                    // Clear state first, then NEWNYM, so nothing old
-                    // rides the new circuits.
-                    app.geckoEngine.clearSiteDataAndResetTabs {
-                        lifecycleScope.launch { app.torController.newIdentity() }
+                    // Gated rotation: loads block, rate-limit
+                    // wait is shown in Tor status, state clears,
+                    // NEWNYM, clean circuits confirmed, then
+                    // browsing resumes. Result in Diagnostics.
+                    lifecycleScope.launch {
+                        app.torController.newIdentity {
+                            val cleared =
+                                kotlinx.coroutines.CompletableDeferred<Unit>()
+                            app.geckoEngine.clearSiteDataAndResetTabs {
+                                cleared.complete(Unit)
+                            }
+                            cleared.await()
+                        }
                     }
                     screen = Screen.BROWSER
                 }
@@ -580,6 +591,13 @@ class MainActivity : ComponentActivity() {
                             downloadCount = downloads.size,
                             torReconnects = torReconnects,
                             torLastEvent = torLastEvent,
+                            lastIdentity = lastIdentity?.let {
+                                it.message + " · " +
+                                    java.text.SimpleDateFormat(
+                                        "HH:mm:ss",
+                                        java.util.Locale.US,
+                                    ).format(java.util.Date(it.atMs))
+                            } ?: "none yet",
                             batteryUnrestricted = isBatteryUnrestricted(),
                         ),
                         onRequestBatteryExemption = {

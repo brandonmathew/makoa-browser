@@ -52,12 +52,12 @@ object ComponentVersions {
     const val GECKOVIEW = "162.0.20261218144139"
     const val TOR_ANDROID = "0.4.9.18.1"
     const val IPTPROXY = "5.11.0"
-    const val BRIDGE_EXTENSION = "0.5.3"
+    const val BRIDGE_EXTENSION = "0.5.4"
 }
 
 /** Diagnostics snapshot assembled by MainActivity (no URLs/secrets). */
 data class DiagnosticsInfo(
-    val appVersion: String = "1.0.4 (10)",
+    val appVersion: String = "1.0.5 (11)",
     val torBootstrap: String = "—",
     val bridgesState: String = "off",
     val lastCrash: String = "none recorded",
@@ -69,6 +69,7 @@ data class DiagnosticsInfo(
     val downloadCount: Int = 0,
     val torReconnects: Int = 0,
     val torLastEvent: String = "none yet",
+    val lastIdentity: String = "none yet",
     val batteryUnrestricted: Boolean = false,
 )
 
@@ -334,6 +335,10 @@ fun SettingsScreen(
                     diagnostics.torReconnects.toString(),
                 )
                 DiagnosticRow("Last Tor event", diagnostics.torLastEvent)
+                DiagnosticRow(
+                    "Last new identity",
+                    diagnostics.lastIdentity,
+                )
                 DiagnosticRow(
                     "Battery",
                     if (diagnostics.batteryUnrestricted) {

@@ -210,15 +210,21 @@ async function findTargetTab(activeUrl) {
   const active = await browser.tabs.query({
     active: true, currentWindow: true,
   }).catch(() => []);
-  if (active.length > 0) return active[0];
   const all = await browser.tabs.query({}).catch(() => []);
   const webTabs = all.filter((tab) => isInjectableUrl(tab.url));
-  if (activeUrl) {
+  // Exact URL match first: after tab reset/identity rotation
+  // the active tab can be about:blank, and executeScript on
+  // it fails "Missing host permission for the tab" (device
+  // log 21:57). Never target a non-injectable tab.
+  if (activeUrl && isInjectableUrl(activeUrl)) {
     const match = webTabs.find((tab) => tab.url === activeUrl);
     if (match) return match;
   }
+  if (active.length > 0 && isInjectableUrl(active[0].url)) {
+    return active[0];
+  }
   if (webTabs.length > 0) return webTabs[0];
-  throw new Error("no-active-tab");
+  throw new Error("tab-not-loaded-yet");
 }
 
 // Every await in a native-command handler is bounded: a
@@ -362,7 +368,7 @@ function connectNativePort() {
   });
   nativePort.onMessage.addListener(handleNativeMessage);
   try {
-    postNative({ type: "hello", version: "0.5.2" });
+    postNative({ type: "hello", version: "0.5.4" });
   } catch (e) { /* onDisconnect will reconnect */ }
 }
 setInterval(() => {

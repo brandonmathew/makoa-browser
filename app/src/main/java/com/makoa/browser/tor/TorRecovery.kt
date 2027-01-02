@@ -33,6 +33,23 @@ object TorRecoveryPolicy {
     /** Stable-On time after which the backoff counter resets. */
     const val STABLE_RESET_MS = 60_000L
 
+    /**
+     * Tor rate-limits NEWNYM: at most one honoured signal per
+     * 10s (MAX_SIGNEWNYM_RATE; control-spec: "Tor MAY rate-limit
+     * its response to this signal"). Extra signals still get
+     * 250 OK but are deferred/coalesced, so a caller that does
+     * not space them out believes identity rotated when it has
+     * not yet. We wait out the window ourselves, visibly.
+     */
+    const val NEWNYM_MIN_INTERVAL_MS = 10_000L
+
+    /** Wait before a NEWNYM at [nowMs] given the last honoured one. */
+    fun newnymWaitMs(lastNewnymAtMs: Long, nowMs: Long): Long {
+        if (lastNewnymAtMs <= 0L) return 0L
+        return (lastNewnymAtMs + NEWNYM_MIN_INTERVAL_MS - nowMs)
+            .coerceAtLeast(0L)
+    }
+
     /** Errors restarting cannot fix (user must change settings). */
     fun isConfigError(message: String): Boolean =
         message.startsWith("Bridge lines invalid") ||

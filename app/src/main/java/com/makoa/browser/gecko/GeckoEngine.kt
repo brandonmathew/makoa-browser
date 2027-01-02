@@ -116,7 +116,9 @@ internal fun isRetryableSnapshotError(error: String): Boolean {
         lower.contains("could not establish connection") ||
         lower.contains("no matching message handler") ||
         lower.contains("timeout") ||
-        lower.contains("native-port-not-connected")
+        lower.contains("native-port-not-connected") ||
+        lower.contains("missing host permission") ||
+        lower.contains("tab-not-loaded-yet")
 }
 
 /**

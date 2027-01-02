@@ -18,6 +18,12 @@ object CrashLog {
     private const val MAX_LOG_BYTES = 512 * 1024
     private const val MAIN_LOG = "crashlog.txt"
 
+    // Dedupe: identical consecutive lines within 60s are logged
+    // once (device log had ~10 min of repeated Tor-paused lines
+    // drowning the sequence that mattered).
+    private var lastLineKey: String? = null
+    private var lastLineAtMs = 0L
+
     fun logDir(context: Context): File {
         val external = context.getExternalFilesDir(null)
         val dir = external ?: context.filesDir
@@ -73,6 +79,15 @@ object CrashLog {
      * URLs; Redactor strips any that slip through.
      */
     fun logError(context: Context, tag: String, message: String) {
+        synchronized(this) {
+            val key = "$tag|$message"
+            val now = System.currentTimeMillis()
+            if (key == lastLineKey && now - lastLineAtMs < 60_000) {
+                return
+            }
+            lastLineKey = key
+            lastLineAtMs = now
+        }
         try {
             val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US)
                 .format(Date())

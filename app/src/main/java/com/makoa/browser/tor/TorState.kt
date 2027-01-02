@@ -19,6 +19,15 @@ sealed interface TorState {
         get() = this is On && socksPort == TorConfig.SOCKS_PORT
 }
 
+/** Outcome of one New Identity request, for UI + diagnostics. */
+data class IdentityResult(
+    val success: Boolean,
+    val message: String,
+    val atMs: Long = System.currentTimeMillis(),
+    /** True when Tor had to be restarted to get fresh circuits. */
+    val viaRestart: Boolean = false,
+)
+
 /** Parses Tor control-port `status/bootstrap-phase` replies. */
 object BootstrapParser {
 

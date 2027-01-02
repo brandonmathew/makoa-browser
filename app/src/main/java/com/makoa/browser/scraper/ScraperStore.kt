@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.room.Update
 import com.makoa.browser.media.MediaKind
 import kotlinx.coroutines.flow.Flow
@@ -46,6 +48,7 @@ data class SiteConfigRecord(
     val hlsQuality: String,
     val inaccessibleTimeoutSec: Int,
     val rotateEverySuccesses: Int,
+    val rotateOnFailure: Boolean = true,
     val skipExisting: Boolean,
     val delayBetweenItemsSec: Int,
     val crawlMode: String,
@@ -81,6 +84,7 @@ data class SiteConfigRecord(
         hlsQuality = HlsQualityRule.fromId(hlsQuality),
         inaccessibleTimeoutSec = inaccessibleTimeoutSec,
         rotateEverySuccesses = rotateEverySuccesses,
+        rotateOnFailure = rotateOnFailure,
         skipExisting = skipExisting,
         delayBetweenItemsSec = delayBetweenItemsSec,
         crawlMode = CrawlMode.fromId(crawlMode),
@@ -113,6 +117,7 @@ data class SiteConfigRecord(
             hlsQuality = config.hlsQuality.id,
             inaccessibleTimeoutSec = config.inaccessibleTimeoutSec,
             rotateEverySuccesses = config.rotateEverySuccesses,
+            rotateOnFailure = config.rotateOnFailure,
             skipExisting = config.skipExisting,
             delayBetweenItemsSec = config.delayBetweenItemsSec,
             crawlMode = config.crawlMode.id,
@@ -235,7 +240,7 @@ interface CrawlResumeDao {
 
 @Database(
     entities = [SiteConfigRecord::class, CrawlResumeRecord::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class ScraperDatabase : RoomDatabase() {
@@ -246,13 +251,23 @@ abstract class ScraperDatabase : RoomDatabase() {
         @Volatile
         private var instance: ScraperDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE site_configs ADD COLUMN " +
+                        "rotateOnFailure INTEGER NOT NULL DEFAULT 1",
+                )
+            }
+        }
+
         fun get(context: Context): ScraperDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     ScraperDatabase::class.java,
                     "makoa-scraper.db",
-                ).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2)
+                    .build().also { instance = it }
             }
     }
 }

@@ -742,6 +742,13 @@ fun SiteConfigEditorScreen(
                 keyboardType = KeyboardType.Number,
             )
         }
+        SwitchRow(
+            label = "New identity on failure (quota reset)",
+            checked = draft.rotateOnFailure,
+            onCheckedChange = {
+                draft = draft.copy(rotateOnFailure = it)
+            },
+        )
         Field(
             "Delay between items (s)",
             draft.delayBetweenItemsSec.toString(),

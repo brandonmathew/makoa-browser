@@ -1,5 +1,57 @@
 # Changelog
 
+## 1.0.5 (versionCode 11) — New Identity + scraper quota rotation
+
+Brandon, on device: "If scraper has a failure, get new
+identity. Also new identity isn't working right". His log
+proves 1.0.4 recovery + crawl advance worked (Tor ON in 5s,
+4 videos saved in ~70s), then valid items returned no-media
+and a login-wall download: a site free-view quota per
+identity, consumed partly by manual views, so rotation
+after 5 saves alone cannot reset it in time.
+
+Proven New Identity defects:
+- Tor state stayed On through NEWNYM, so manual/crawl callers
+  continued instantly on the old circuits; the crawl's
+  wait-for-ready was a no-op.
+- Tor rate-limits NEWNYM (one honoured signal per 10s;
+  extras deferred despite 250 OK — control-spec/Tor source
+  MAX_SIGNEWNYM_RATE). We never spaced signals, so a second
+  rotation inside the window silently did nothing yet.
+- No circuit-established confirmation, no result surfaced;
+  clear/tab-reset happened before NEWNYM with loads ungated
+  in between.
+- Collect could target the about:blank tab after reset:
+  "Missing host permission for the tab" page-snapshot errors
+  repeated in the device log.
+- Media sniff window was a fixed 8s regardless of config.
+
+Fixes:
+- Identity rotation serialized and gated: loads block,
+  rate-limit wait shown in Tor status, cookies/storage/
+  cache cleared + tabs reset, SIGNAL NEWNYM, clean circuits
+  confirmed via circuit-established before On. Failure
+  restarts Tor and waits; result + time in Diagnostics
+  ("Last new identity"). NEWNYM only promises clean circuits
+  for new streams; guard deliberately unchanged.
+- Scraper failure = quota signal: no-media, login-wall/save
+  failure, or collect failure rotates identity immediately
+  and retries the same item (max 3 rotations/item, counts
+  rolled back, never permanently failed/inaccessible).
+  Listing failure rotates once then keeps bounded retries.
+  Config toggle "New identity on failure (quota reset)",
+  default on. Success rotation every N saves kept.
+- Crawl UI/log: "Quota reached — rotating identity,
+  retrying item" + rotation count; sniff duration/detected
+  count logged per item; adaptive sniff wait up to the
+  config timeout (15-45s), early-exit on detection.
+- Extension collect never targets a non-injectable tab;
+  exact-URL tab match first. Identical consecutive log
+  lines deduped for 60s. Bridge extension 0.5.4.
+
+Device-unproven until retest: exit actually changes and
+quota resets after rotation; no-media item saves on retry.
+
 ## 1.0.4 (versionCode 10) — Tor keeps disconnecting (scraper crawl)
 
 Brandon, on device: "Tor keeps disconnecting" / "I open the

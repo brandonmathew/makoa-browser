@@ -441,4 +441,127 @@ class CrawlRunnerTest {
         assertEquals(3, progress.saved)
         assertEquals(3, progress.successesSinceRotation)
     }
+
+    @Test
+    fun noMediaRotatesImmediatelyAndRetriesSameItem() = runBlocking {
+        // Quota: first visit no-media, after identity rotation
+        // the same valid item yields media and saves. It must
+        // not be counted failed/no-media permanently.
+        var visits = 0
+        val navigator = object : CrawlNavigator {
+            override suspend fun loadListing(
+                url: String,
+                config: SiteConfig,
+            ): PageSnapshot? {
+                val page = url.substringAfterLast('/').toIntOrNull()
+                val ids = if (page == 1) listOf(1L) else emptyList()
+                return PageSnapshot(
+                    url = url,
+                    links = ids.map {
+                        PageLink("http://example.onion/video/$it")
+                    },
+                )
+            }
+
+            override suspend fun openItem(
+                item: ItemLink,
+                config: SiteConfig,
+            ): ItemVisit {
+                visits++
+                return ItemVisit(
+                    accessible = true,
+                    finalUrl = item.url,
+                    media = if (visits == 1) {
+                        emptyList()
+                    } else {
+                        listOf(
+                            DetectedMedia(
+                                url = "http://example.onion/m/1.m3u8",
+                                kind = MediaKind.HLS,
+                            ),
+                        )
+                    },
+                )
+            }
+        }
+        val downloader = FixtureDownloader()
+        val rotations = mutableListOf<Int>()
+        val progress = runner(
+            navigator, downloader, rotations, mutableListOf(),
+        ).run(SiteConfig.example())
+        assertEquals(1, progress.saved)
+        assertEquals(0, progress.failed)
+        assertEquals(1, rotations.size)
+        assertEquals(2, visits)
+    }
+
+    @Test
+    fun failureRotationBoundedPerItem() = runBlocking {
+        val navigator = FixtureNavigator(
+            pages = mapOf(1 to listOf(1L)),
+            noMedia = setOf(1L),
+        )
+        val rotations = mutableListOf<Int>()
+        val progress = runner(
+            navigator, FixtureDownloader(), rotations, mutableListOf(),
+        ).run(SiteConfig.example())
+        // 3 rotations + retries, then skip-with-reason (failed=1).
+        assertEquals(MAX_FAILURE_ROTATIONS_PER_ITEM, rotations.size)
+        assertEquals(1, progress.failed)
+        assertEquals(0, progress.saved)
+        assertEquals(
+            MAX_FAILURE_ROTATIONS_PER_ITEM + 1,
+            navigator.visitedItems.size,
+        )
+    }
+
+    @Test
+    fun loginWallFailureRotatesAndRetries() = runBlocking {
+        var saves = 0
+        val downloader = object : CrawlDownloader {
+            override fun existingState(
+                config: SiteConfig,
+                item: ItemLink,
+                page: Int,
+            ) = ExistingState.NONE
+
+            override suspend fun save(
+                config: SiteConfig,
+                item: ItemLink,
+                page: Int,
+                media: DetectedMedia,
+            ): SaveOutcome {
+                saves++
+                return if (saves == 1) {
+                    SaveOutcome.Failed(
+                        "Server returned a web page instead of media",
+                    )
+                } else {
+                    SaveOutcome.Saved("1.mp4")
+                }
+            }
+        }
+        val navigator = FixtureNavigator(pages = mapOf(1 to listOf(1L)))
+        val rotations = mutableListOf<Int>()
+        val progress = runner(
+            navigator, downloader, rotations, mutableListOf(),
+        ).run(SiteConfig.example())
+        assertEquals(1, progress.saved)
+        assertEquals(0, progress.failed)
+        assertEquals(1, rotations.size)
+    }
+
+    @Test
+    fun rotateOnFailureOffNeverRotates() = runBlocking {
+        val navigator = FixtureNavigator(
+            pages = mapOf(1 to listOf(1L)),
+            noMedia = setOf(1L),
+        )
+        val rotations = mutableListOf<Int>()
+        val progress = runner(
+            navigator, FixtureDownloader(), rotations, mutableListOf(),
+        ).run(SiteConfig.example().copy(rotateOnFailure = false))
+        assertEquals(0, rotations.size)
+        assertEquals(1, progress.failed)
+    }
 }

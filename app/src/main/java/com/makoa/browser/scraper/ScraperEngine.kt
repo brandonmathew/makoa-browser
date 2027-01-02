@@ -94,6 +94,7 @@ internal fun mergeMedia(
  */
 class VisibleTabNavigator(
     private val gecko: GeckoEngine,
+    private val log: (String) -> Unit = {},
 ) : CrawlNavigator {
 
     override suspend fun loadListing(
@@ -149,32 +150,62 @@ class VisibleTabNavigator(
             )
         }
         waitForLoadComplete(timeoutMs = 30_000)
-        // Media grace period: players often fetch playlists after
-        // load. Poll sniffer + snapshot until media appears.
+        // Adaptive media sniff: players fetch playlists after
+        // load, sometimes slowly over Tor. Wait up to the
+        // config timeout (min 15s), exit as soon as media is
+        // detected. A valid item with no media after the full
+        // window is the quota/login-wall signal upstream.
+        val sniffStart = System.currentTimeMillis()
+        val sniffWindowMs =
+            (config.inaccessibleTimeoutSec * 1000L)
+                .coerceIn(15_000L, 45_000L)
         var media: List<DetectedMedia> = emptyList()
-        val mediaDeadline = System.currentTimeMillis() + 8_000
+        var collectError: String? = null
         while (true) {
             val tab = gecko.state.value.activeTab
-            val snapshot = gecko.collectActivePage(
-                itemSelector = "",
-                mediaSelector = config.mediaSelector,
-                timeoutMs = 3_000,
-            )
+            // Sniffed network media alone is enough; only pay
+            // the collect round-trip when nothing sniffed yet.
             media = collectMedia(
-                config, tab.detectedMedia, snapshot,
+                config, tab.detectedMedia, null,
                 gecko.state.value.activeTab.url,
             )
-            if (media.isNotEmpty() ||
-                System.currentTimeMillis() >= mediaDeadline
+            if (media.isEmpty()) {
+                when (val outcome = gecko.collectActivePageResult(
+                    itemSelector = "",
+                    mediaSelector = config.mediaSelector,
+                    timeoutMs = 3_000,
+                )) {
+                    is SnapshotOutcome.Success -> {
+                        collectError = null
+                        media = collectMedia(
+                            config, tab.detectedMedia,
+                            outcome.snapshot,
+                            gecko.state.value.activeTab.url,
+                        )
+                    }
+                    is SnapshotOutcome.Failure ->
+                        collectError = outcome.error
+                }
+            }
+            if (MediaSelection.choose(config, media) != null ||
+                System.currentTimeMillis() - sniffStart >=
+                sniffWindowMs
             ) {
                 break
             }
             delay(750)
         }
+        log(
+            "scraper sniff id=${item.id} " +
+                "waitedMs=${System.currentTimeMillis() - sniffStart} " +
+                "detected=${media.size}" +
+                (collectError?.let { " collectError=$it" } ?: ""),
+        )
         return ItemVisit(
             accessible = true,
             finalUrl = gecko.state.value.activeTab.url,
             media = media,
+            error = if (media.isEmpty()) collectError else null,
         )
     }
 
@@ -564,7 +595,9 @@ class ScraperController(
 
     private fun navigatorFor(config: SiteConfig): CrawlNavigator =
         when (config.crawlMode) {
-            CrawlMode.VISIBLE_TAB -> VisibleTabNavigator(gecko)
+            CrawlMode.VISIBLE_TAB -> VisibleTabNavigator(gecko) { message ->
+                CrashLog.logError(context, "scraper", message)
+            }
             CrawlMode.BACKGROUND_FETCH -> BackgroundFetchNavigator(
                 isTorReady = isTorReady,
                 socksPort = socksPort,
