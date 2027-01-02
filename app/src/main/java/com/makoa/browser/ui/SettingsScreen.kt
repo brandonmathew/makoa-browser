@@ -57,7 +57,7 @@ object ComponentVersions {
 
 /** Diagnostics snapshot assembled by MainActivity (no URLs/secrets). */
 data class DiagnosticsInfo(
-    val appVersion: String = "1.0.3 (9)",
+    val appVersion: String = "1.0.4 (10)",
     val torBootstrap: String = "—",
     val bridgesState: String = "off",
     val lastCrash: String = "none recorded",
@@ -67,6 +67,9 @@ data class DiagnosticsInfo(
     val scriptCount: Int = 0,
     val configCount: Int = 0,
     val downloadCount: Int = 0,
+    val torReconnects: Int = 0,
+    val torLastEvent: String = "none yet",
+    val batteryUnrestricted: Boolean = false,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -88,6 +91,7 @@ fun SettingsScreen(
     onCopyLog: () -> Unit = {},
     onShareLog: () -> Unit = {},
     onClearLogs: () -> Unit = {},
+    onRequestBatteryExemption: () -> Unit = {},
 ) {
     var clearLogsVisible by remember { mutableStateOf(false) }
     var bridgesEnabled by remember(settings.bridgesEnabled) {
@@ -325,6 +329,39 @@ fun SettingsScreen(
                 )
                 DiagnosticRow("Tor bootstrap", diagnostics.torBootstrap)
                 DiagnosticRow("Bridges", diagnostics.bridgesState)
+                DiagnosticRow(
+                    "Tor reconnects",
+                    diagnostics.torReconnects.toString(),
+                )
+                DiagnosticRow("Last Tor event", diagnostics.torLastEvent)
+                DiagnosticRow(
+                    "Battery unrestricted",
+                    if (diagnostics.batteryUnrestricted) {
+                        "yes"
+                    } else {
+                        "no — Android may kill Tor in background"
+                    },
+                )
+                if (!diagnostics.batteryUnrestricted) {
+                    Spacer(Modifier.height(MakoaSpacing.sm))
+                    OutlinedButton(
+                        onClick = onRequestBatteryExemption,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Allow unrestricted battery for Tor",
+                            maxLines = 1,
+                        )
+                    }
+                    Text(
+                        text = "Recommended for long crawls: stops " +
+                            "Android/OEM battery managers killing " +
+                            "Tor mid-crawl. You can revoke it in " +
+                            "system settings anytime.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 DiagnosticRow(
                     "Proxy prefs verified",
                     when (browserState.proxyPrefsVerified) {

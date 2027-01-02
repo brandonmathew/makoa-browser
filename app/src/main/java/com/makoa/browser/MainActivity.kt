@@ -100,6 +100,10 @@ class MainActivity : ComponentActivity() {
             MakoaTheme {
                 var screen by remember { mutableStateOf(Screen.BROWSER) }
                 val torState by app.torController.state.collectAsState()
+                val torReconnects by app.torController.reconnectCount
+                    .collectAsState()
+                val torLastEvent by app.torController.lastEvent
+                    .collectAsState()
                 val browserState by app.geckoEngine.state.collectAsState()
                 val appSettings by app.settingsRepository.settings.collectAsState()
                 val bookmarks by app.bookmarkRepository.observeAll()
@@ -574,7 +578,13 @@ class MainActivity : ComponentActivity() {
                             scriptCount = userScripts.size,
                             configCount = scraperConfigs.size,
                             downloadCount = downloads.size,
+                            torReconnects = torReconnects,
+                            torLastEvent = torLastEvent,
+                            batteryUnrestricted = isBatteryUnrestricted(),
                         ),
+                        onRequestBatteryExemption = {
+                            requestBatteryExemption()
+                        },
                         onCopyLog = { copyLog() },
                         onShareLog = { shareLog() },
                         onClearLogs = {
@@ -1064,6 +1074,23 @@ class MainActivity : ComponentActivity() {
         bytes < 1024 -> "$bytes B"
         bytes < 1024 * 1024 -> "${bytes / 1024} KB"
         else -> "%.1f MB".format(bytes / 1024.0 / 1024.0)
+    }
+
+    private fun isBatteryUnrestricted(): Boolean {
+        val power = getSystemService(android.os.PowerManager::class.java)
+        return power?.isIgnoringBatteryOptimizations(packageName) == true
+    }
+
+    private fun requestBatteryExemption() {
+        runCatching {
+            startActivity(
+                android.content.Intent(
+                    android.provider.Settings
+                        .ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    android.net.Uri.parse("package:$packageName"),
+                ),
+            )
+        }
     }
 
     private fun copyLog() {

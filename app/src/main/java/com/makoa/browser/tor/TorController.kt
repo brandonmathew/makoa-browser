@@ -6,8 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.IBinder
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
+import com.makoa.browser.crash.CrashLog
 import com.makoa.browser.settings.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,11 +61,37 @@ class TorController(context: Context) {
     private var generation = 0
     private var restartJob: Job? = null
     private var receiverRegistered = false
+    // v1.0.4 lifecycle: Tor is desired on from start() until an
+    // explicit stop(). Unexpected drops auto-restart with
+    // backoff (TorRecoveryPolicy); config errors never retry.
+    @Volatile private var desiredOn = false
+    private var lastSettings: AppSettings = AppSettings()
+    private var recoveryJob: Job? = null
+    private var recoveryAttempt = 0
+    private var healthJob: Job? = null
+    private var networkCallbackRegistered = false
+
+    private val _reconnectCount = MutableStateFlow(0)
+    val reconnectCount: StateFlow<Int> = _reconnectCount.asStateFlow()
+    private val _lastEvent = MutableStateFlow("none yet")
+    val lastEvent: StateFlow<String> = _lastEvent.asStateFlow()
+
+    private fun logEvent(message: String) {
+        _lastEvent.value = message
+        CrashLog.logError(appContext, "tor", message)
+    }
     private var ptController: IPtProxy.Controller? = null
     private val startedTransports = mutableSetOf<String>()
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == ACTION_ERROR) {
+                val detail = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    ?.take(160).orEmpty()
+                logEvent("tor error broadcast: $detail")
+                scheduleRecovery("tor error broadcast")
+                return
+            }
             when (intent.getStringExtra(TorService.EXTRA_STATUS)) {
                 TorService.STATUS_STARTING -> {
                     if (_state.value !is TorState.On) {
@@ -73,13 +102,40 @@ class TorController(context: Context) {
                 TorService.STATUS_ON -> onTorOn()
                 TorService.STATUS_OFF -> {
                     bootstrapJob?.cancel()
-                    if (_state.value !is TorState.Error) {
+                    healthJob?.cancel()
+                    if (desiredOn) {
+                        // Unexpected: daemon/service died under us
+                        // (Doze/OEM kill, crash). Never sit Off.
+                        logEvent("tor status OFF while desired on; recovering")
+                        _state.value = TorState.Starting(
+                            summary = "Tor reconnecting…",
+                        )
+                        scheduleRecovery("status OFF")
+                    } else if (_state.value !is TorState.Error) {
                         _state.value = TorState.Off
                     }
                 }
             }
         }
     }
+
+    private val networkCallback =
+        object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                logEvent("network available")
+                if (desiredOn && _state.value !is TorState.On &&
+                    recoveryJob?.isActive != true
+                ) {
+                    scheduleRecovery("network available", immediate = true)
+                }
+            }
+
+            override fun onLost(network: Network) {
+                // Tor rebuilds circuits itself; log only. Health
+                // monitor decides if a restart is needed.
+                logEvent("network lost")
+            }
+        }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -90,14 +146,23 @@ class TorController(context: Context) {
         override fun onServiceDisconnected(name: ComponentName) {
             service = null
             bound = false
-            if (_state.value is TorState.On || _state.value is TorState.Starting) {
-                _state.value = TorState.Error("Tor service disconnected")
+            logEvent("tor service disconnected (binder died)")
+            if (desiredOn) {
+                _state.value = TorState.Starting(
+                    summary = "Tor reconnecting…",
+                )
+                scheduleRecovery("service disconnected")
             }
         }
     }
 
     fun start(settings: AppSettings = AppSettings()) {
+        desiredOn = true
+        lastSettings = settings
+        registerNetworkCallback()
+        TorForegroundService.start(appContext)
         if (_state.value is TorState.Starting || _state.value is TorState.On) return
+        logEvent("tor start requested")
         _state.value = TorState.Starting()
         val gen = ++generation
         scope.launch {
@@ -105,9 +170,12 @@ class TorController(context: Context) {
                 runCatching { prepareBridges(settings) }
             }.getOrElse { error ->
                 if (gen == generation) {
-                    _state.value = TorState.Error(
-                        error.message ?: "Bridge setup failed",
-                    )
+                    val message = error.message ?: "Bridge setup failed"
+                    logEvent("tor start failed: $message")
+                    _state.value = TorState.Error(message)
+                    if (!TorRecoveryPolicy.isConfigError(message)) {
+                        scheduleRecovery("bridge setup failure")
+                    }
                 }
                 return@launch
             }
@@ -231,23 +299,55 @@ class TorController(context: Context) {
             torrc.writeText(TorConfig.buildTorrc(bridges))
 
             registerReceiver()
+            TorForegroundService.start(appContext)
             val intent = Intent(appContext, TorService::class.java)
                 .setAction(TorService.ACTION_START)
-            appContext.startService(intent)
-            bound = appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+            // startService can throw from background (Android 12+
+            // restrictions) during auto-recovery; binding with
+            // BIND_AUTO_CREATE also creates TorService, whose
+            // onCreate starts the daemon, so bind is the robust
+            // path and start is best-effort.
+            runCatching { appContext.startService(intent) }
+                .onFailure {
+                    logEvent(
+                        "tor startService failed " +
+                            "(${it.javaClass.simpleName}); binding instead",
+                    )
+                }
             if (!bound) {
-                _state.value = TorState.Error("Could not bind Tor service")
+                bound = appContext.bindService(
+                    intent, connection, Context.BIND_AUTO_CREATE,
+                )
+            }
+            if (!bound) {
+                logEvent("tor bind failed; recovering")
+                _state.value = TorState.Starting(
+                    summary = "Tor reconnecting…",
+                )
+                scheduleRecovery("bind failed")
             }
         } catch (t: Throwable) {
-            _state.value = TorState.Error(t.message ?: "Tor failed to start")
+            val message = t.message ?: "Tor failed to start"
+            logEvent("tor start exception: $message")
+            _state.value = TorState.Starting(
+                summary = "Tor reconnecting…",
+            )
+            scheduleRecovery("start exception")
         }
     }
 
     fun stop() {
+        desiredOn = false
         generation++
         restartJob?.cancel()
+        recoveryJob?.cancel()
+        healthJob?.cancel()
+        recoveryAttempt = 0
+        logEvent("tor stop requested")
         _state.value = TorState.Stopping
         bootstrapJob?.cancel()
+        unregisterNetworkCallback()
+        TorForegroundService.stop(appContext)
         if (bound) {
             runCatching { appContext.unbindService(connection) }
             bound = false
@@ -268,35 +368,186 @@ class TorController(context: Context) {
         val ok = control != null && withContext(Dispatchers.IO) {
             runCatching { control.signal("NEWNYM") }.isSuccess
         }
-        if (!ok) {
-            // Fail closed and loud (Phase 5 audit): silently
-            // continuing on old circuits after a clear implies
-            // unlinking that did not happen.
-            _state.value = TorState.Error(
-                "New identity failed; circuits were not rotated. " +
-                    "Restart Tor before browsing.",
+        if (ok) {
+            logEvent("tor NEWNYM ok (identity rotated)")
+        } else {
+            // Fail closed: never silently continue on old
+            // circuits after a clear. Restart Tor entirely;
+            // callers wait on isReady / crawl gate pauses.
+            logEvent("tor NEWNYM failed; restarting Tor")
+            _state.value = TorState.Starting(
+                summary = "Tor reconnecting…",
             )
+            scheduleRecovery("NEWNYM failed", immediate = true)
         }
         return ok
     }
 
     private fun onTorOn() {
-        bootstrapJob?.cancel()
         val port = runCatching { service?.socksPort ?: -1 }.getOrDefault(-1)
-        _state.value = when {
-            port == TorConfig.SOCKS_PORT -> TorState.On(port)
-            port > 0 -> TorState.Error(
-                "Tor SOCKS port $port does not match the pinned " +
-                    "port ${TorConfig.SOCKS_PORT}; browsing stays " +
-                    "blocked",
-            )
-            else -> TorState.Error("Tor is on but SOCKS port is unknown")
+        when {
+            port == TorConfig.SOCKS_PORT -> {
+                bootstrapJob?.cancel()
+                if (_state.value !is TorState.On) {
+                    logEvent("tor ON bootstrap=100 socks=$port")
+                }
+                _state.value = TorState.On(port)
+                TorForegroundService.updateText(
+                    appContext, "Tor connected",
+                )
+                startHealthMonitor()
+                scope.launch {
+                    delay(TorRecoveryPolicy.STABLE_RESET_MS)
+                    if (_state.value is TorState.On) recoveryAttempt = 0
+                }
+            }
+            port > 0 -> {
+                // Foreign/old instance on another port: restart
+                // rather than sit in permanent Error.
+                logEvent(
+                    "tor ON but socks port $port != pinned " +
+                        "${TorConfig.SOCKS_PORT}; restarting",
+                )
+                _state.value = TorState.Starting(
+                    summary = "Tor reconnecting…",
+                )
+                scheduleRecovery("socks port mismatch")
+            }
+            else -> {
+                // Broadcast can beat the binder: port unknown yet
+                // is not an error. Bootstrap polling re-checks.
+                logEvent("tor ON broadcast before binder; waiting for port")
+                if (_state.value !is TorState.On) {
+                    _state.value = TorState.Starting(
+                        100, "Circuits established",
+                    )
+                }
+                startBootstrapPolling()
+            }
         }
+    }
+
+    /**
+     * While On, probe control connection + circuit-established.
+     * Tor can die silently (process kill, control socket drop)
+     * without a STATUS_OFF broadcast; without this the UI would
+     * claim connected while every load fails.
+     */
+    private fun startHealthMonitor() {
+        if (healthJob?.isActive == true) return
+        healthJob = scope.launch {
+            var failures = 0
+            while (isActive && desiredOn) {
+                delay(TorRecoveryPolicy.HEALTH_INTERVAL_MS)
+                if (_state.value !is TorState.On) break
+                val info = withContext(Dispatchers.IO) {
+                    runCatching {
+                        service?.getInfo("status/circuit-established")
+                    }.getOrNull()
+                }
+                val healthy = info?.trim() == "1" &&
+                    runCatching { service?.socksPort }.getOrNull() ==
+                    TorConfig.SOCKS_PORT
+                if (healthy) {
+                    failures = 0
+                } else {
+                    failures++
+                    logEvent(
+                        "tor health probe failed " +
+                            "($failures/${TorRecoveryPolicy.HEALTH_FAILURES_BEFORE_RESTART})",
+                    )
+                    if (failures >=
+                        TorRecoveryPolicy.HEALTH_FAILURES_BEFORE_RESTART
+                    ) {
+                        _state.value = TorState.Starting(
+                            summary = "Tor reconnecting…",
+                        )
+                        scheduleRecovery("health probe failed")
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Auto-restart Tor with capped backoff while desired on.
+     * Downloads/crawl pause on !isReady and resume when On;
+     * nothing ever falls back to direct.
+     */
+    private fun scheduleRecovery(
+        reason: String,
+        immediate: Boolean = false,
+    ) {
+        if (!desiredOn) return
+        if (recoveryJob?.isActive == true) return
+        recoveryAttempt++
+        val attempt = recoveryAttempt
+        val waitMs = if (immediate) 500L
+            else TorRecoveryPolicy.backoffMs(attempt)
+        _reconnectCount.value = _reconnectCount.value + 1
+        logEvent(
+            "tor recovery #$attempt in ${waitMs}ms reason=$reason",
+        )
+        TorForegroundService.updateText(
+            appContext, "Tor reconnecting…",
+        )
+        val gen = generation
+        recoveryJob = scope.launch {
+            delay(waitMs)
+            if (!desiredOn || gen != generation) return@launch
+            if (_state.value is TorState.On) return@launch
+            // Tear down the old instance, then start fresh.
+            bootstrapJob?.cancel()
+            healthJob?.cancel()
+            if (bound) {
+                runCatching { appContext.unbindService(connection) }
+                bound = false
+            }
+            service = null
+            runCatching {
+                appContext.stopService(
+                    Intent(appContext, TorService::class.java),
+                )
+            }
+            delay(750)
+            if (!desiredOn || gen != generation) return@launch
+            _state.value = TorState.Starting(
+                summary = "Tor reconnecting…",
+            )
+            // Force start() past its Starting/On guard by
+            // resetting through Off first.
+            _state.value = TorState.Off
+            recoveryJob = null
+            start(lastSettings)
+        }
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        val manager = appContext.getSystemService(
+            ConnectivityManager::class.java,
+        ) ?: return
+        runCatching {
+            manager.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        val manager = appContext.getSystemService(
+            ConnectivityManager::class.java,
+        )
+        runCatching { manager?.unregisterNetworkCallback(networkCallback) }
+        networkCallbackRegistered = false
     }
 
     private fun startBootstrapPolling() {
         if (bootstrapJob?.isActive == true) return
         bootstrapJob = scope.launch {
+            var lastPercent = -1
+            var lastProgressAt = System.currentTimeMillis()
             while (isActive) {
                 val current = _state.value
                 if (current is TorState.On || current is TorState.Off ||
@@ -310,7 +561,37 @@ class TorController(context: Context) {
                 }
                 val bootstrap = BootstrapParser.parse(info)
                 if (bootstrap != null && _state.value is TorState.Starting) {
-                    _state.value = TorState.Starting(bootstrap.percent, bootstrap.summary)
+                    if (bootstrap.percent != lastPercent) {
+                        lastPercent = bootstrap.percent
+                        lastProgressAt = System.currentTimeMillis()
+                        logEvent(
+                            "tor bootstrap ${bootstrap.percent}% " +
+                                bootstrap.summary,
+                        )
+                    }
+                    _state.value = TorState.Starting(
+                        bootstrap.percent, bootstrap.summary,
+                    )
+                    if (bootstrap.percent >= 100) {
+                        // Port may now be readable even if the ON
+                        // broadcast raced the binder.
+                        onTorOn()
+                        if (_state.value is TorState.On) break
+                    }
+                }
+                if (desiredOn &&
+                    System.currentTimeMillis() - lastProgressAt >
+                    TorRecoveryPolicy.BOOTSTRAP_STALL_MS
+                ) {
+                    logEvent(
+                        "tor bootstrap stalled at $lastPercent%; " +
+                            "restarting",
+                    )
+                    _state.value = TorState.Starting(
+                        summary = "Tor reconnecting…",
+                    )
+                    scheduleRecovery("bootstrap stalled")
+                    break
                 }
                 delay(500)
             }
@@ -319,7 +600,9 @@ class TorController(context: Context) {
 
     private fun registerReceiver() {
         if (receiverRegistered) return
-        val filter = IntentFilter(TorService.ACTION_STATUS)
+        val filter = IntentFilter(TorService.ACTION_STATUS).apply {
+            addAction(ACTION_ERROR)
+        }
         LocalBroadcastManager.getInstance(appContext)
             .registerReceiver(statusReceiver, filter)
         receiverRegistered = true
@@ -335,6 +618,10 @@ class TorController(context: Context) {
     }
 
     companion object {
+        /** tor-android error broadcast (verified in AAR). */
+        private const val ACTION_ERROR =
+            "org.torproject.android.intent.action.ERROR"
+
         /** Transports IPtProxy 5.11.0 can start (AAR constants). */
         val SUPPORTED_TRANSPORTS: Set<String> = setOf(
             IPtProxy.IPtProxy.Obfs4,

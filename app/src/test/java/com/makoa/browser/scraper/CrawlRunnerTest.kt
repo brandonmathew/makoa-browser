@@ -362,4 +362,67 @@ class CrawlRunnerTest {
             ),
         )
     }
+
+    @Test
+    fun torLossMidItemRetriesSameItemWithoutCountingInaccessible() =
+        runBlocking {
+            var torReady = true
+            var visits = 0
+            val navigator = object : CrawlNavigator {
+                override suspend fun loadListing(
+                    url: String,
+                    config: SiteConfig,
+                ): PageSnapshot {
+                    val page = url.substringAfterLast('/').toIntOrNull()
+                    val ids = if (page == 1) listOf(1L) else emptyList()
+                    return PageSnapshot(
+                        url = url,
+                        links = ids.map {
+                            PageLink("http://example.onion/video/$it")
+                        },
+                    )
+                }
+
+                override suspend fun openItem(
+                    item: ItemLink,
+                    config: SiteConfig,
+                ): ItemVisit {
+                    visits++
+                    if (visits == 1) {
+                        // Tor dies during the visit: page never routes.
+                        torReady = false
+                        return ItemVisit(
+                            accessible = false,
+                            finalUrl = "http://example.onion/page/1",
+                        )
+                    }
+                    return ItemVisit(
+                        accessible = true,
+                        finalUrl = item.url,
+                        media = listOf(
+                            DetectedMedia(
+                                url = "http://example.onion/media/1.m3u8",
+                                kind = MediaKind.HLS,
+                            ),
+                        ),
+                    )
+                }
+            }
+            val downloader = FixtureDownloader()
+            val runner = CrawlRunner(
+                navigator = navigator,
+                downloader = downloader,
+                rotateIdentity = {},
+                isTorReady = { torReady },
+                persistResume = {},
+                onProgress = {},
+                // Gate delay simulates Tor reconnecting.
+                delayMs = { torReady = true },
+            )
+            val progress = runner.run(SiteConfig.example())
+            assertEquals(CrawlPhase.COMPLETE, progress.phase)
+            assertEquals(1, progress.saved)
+            assertEquals(0, progress.inaccessible)
+            assertEquals(2, visits)
+        }
 }

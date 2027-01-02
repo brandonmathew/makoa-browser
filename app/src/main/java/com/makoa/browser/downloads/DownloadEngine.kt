@@ -466,6 +466,17 @@ class DownloadEngine(
                 delay(500)
                 continue
             }
+            if (!isTorReady()) {
+                // Tor reconnecting: keep the specified item QUEUED
+                // (never PAUSED-by-Tor, which nothing auto-resumed
+                // and deadlocked crawl awaitCompletion forever).
+                // It runs automatically when Tor is back.
+                phaseDetail[next.id] =
+                    "Tor reconnecting — will resume automatically"
+                refreshDetails()
+                delay(2_000)
+                continue
+            }
             activeId = next.id
             try {
                 runDownload(next)
@@ -479,24 +490,43 @@ class DownloadEngine(
                     it.copy(status = DownloadStatus.CANCELED.name, error = null)
                 }
             } catch (e: TorNotReadyException) {
+                // Requeue, never PAUSED: Tor auto-reconnects and
+                // the worker resumes this exact item by itself.
+                // PAUSED here deadlocked scraper awaitCompletion.
                 CrashLog.logError(
                     appContext, "download",
-                    "paused: Tor not connected",
+                    "tor lost mid-download; requeued for auto-resume",
                 )
                 updateRecord(next.id) {
                     it.copy(
-                        status = DownloadStatus.PAUSED.name,
-                        error = "Tor is not connected — resume when Tor is on. " +
-                            "Downloads never go direct.",
+                        status = DownloadStatus.QUEUED.name,
+                        error = "Tor reconnecting — will resume " +
+                            "automatically. Downloads never go direct.",
                     )
                 }
             } catch (e: Exception) {
+                if (!isTorReady() && e is java.io.IOException) {
+                    // Socket died because Tor died: requeue for
+                    // auto-resume instead of terminal FAILED.
+                    CrashLog.logError(
+                        appContext, "download",
+                        "network error while Tor down; requeued",
+                    )
+                    updateRecord(next.id) {
+                        it.copy(
+                            status = DownloadStatus.QUEUED.name,
+                            error = "Tor reconnecting — will resume " +
+                                "automatically. Downloads never go direct.",
+                        )
+                    }
+                } else {
                 val message = Redactor.redact(
                     e.message ?: "Download failed (${e.javaClass.simpleName})",
                 )
                 CrashLog.logError(appContext, "download", message)
                 updateRecord(next.id) {
                     it.copy(status = DownloadStatus.FAILED.name, error = message)
+                }
                 }
             } finally {
                 speeds.remove(next.id)

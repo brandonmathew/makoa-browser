@@ -10,6 +10,16 @@
     <!-- Keep a crawl/download alive while the screen is on. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Tor keepalive foreground service (specialUse: embedded
+         Tor daemon has no fitting named type; dataSync is capped
+         at 6h/24h on Android 15+ and would kill long crawls). -->
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Optional user-granted battery exemption so OEM battery
+         managers do not kill Tor mid-crawl; requested only from
+         Settings diagnostics, never silently. -->
+    <uses-permission
+        android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- GM_notification; runtime-granted, permission-gated per script. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -45,6 +55,20 @@
             android:exported="false"
             android:process=":crash"
             android:theme="@style/Theme.Makoa" />
+        <!-- Foreground keepalive while Tor is on: tor-android's
+             TorService is a plain background service, so without
+             this Android/OEM battery managers kill Tor when the
+             app is backgrounded or during long crawls. -->
+        <service
+            android:name=".tor.TorForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Embedded Tor daemon keepalive for private browsing, downloads, and user-started site crawls" />
+        </service>
+
         <!-- Open completed downloads from the app folder. -->
         <provider
             android:name="androidx.core.content.FileProvider"

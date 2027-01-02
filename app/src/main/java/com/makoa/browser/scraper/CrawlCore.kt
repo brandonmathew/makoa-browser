@@ -272,8 +272,9 @@ class CrawlRunner(
                         emit {
                             it.copy(
                                 phase = CrawlPhase.TOR_OFF,
-                                message = "Tor is not connected — crawl " +
-                                    "paused. Nothing goes direct.",
+                                message = "Tor reconnecting — crawl " +
+                                    "paused, will resume automatically. " +
+                                    "Nothing goes direct.",
                             )
                         }
                         delayMs(1_000)
@@ -329,6 +330,38 @@ class CrawlRunner(
         }
 
         suspend fun processItem(item: ItemLink, page: Int) {
+            // Tor loss mid-item must not count the item
+            // inaccessible/failed: pause at gate, retry same item.
+            var torRetries = 0
+            while (true) {
+                val beforeInaccessible = progress.inaccessible
+                val beforeFailed = progress.failed
+                processItemOnce(item, page)
+                val torLost = !isTorReady()
+                val countedBadly =
+                    progress.inaccessible > beforeInaccessible ||
+                        progress.failed > beforeFailed
+                if (!torLost || !countedBadly || torRetries >= 5) return
+                torRetries++
+                // Roll back the Tor-caused count; retry exact item.
+                emit {
+                    it.copy(
+                        inaccessible = beforeInaccessible,
+                        failed = beforeFailed,
+                        message = "Tor reconnecting — crawl paused, " +
+                            "will resume at item ${item.id}",
+                    )
+                }
+                log(
+                    "scraper tor-loss retry id=${item.id} " +
+                        "attempt=$torRetries",
+                )
+                persist()
+                gate()
+            }
+        }
+
+        suspend fun processItemOnce(item: ItemLink, page: Int) {
             gate()
             emit {
                 it.copy(
@@ -412,6 +445,42 @@ class CrawlRunner(
             }
         }
 
+        suspend fun loadListingWithTorRetry(
+            url: String,
+            config: SiteConfig,
+        ): PageSnapshot? {
+            var attempt = 0
+            while (true) {
+                gate()
+                val snapshot = navigator.loadListing(url, config)
+                if (snapshot != null) return snapshot
+                attempt++
+                if (attempt > 5) return null
+                // Null while Tor dropped = pause+retry, never
+                // terminal ERROR. Null with Tor up may be a slow
+                // circuit; bounded retries either way.
+                emit {
+                    it.copy(
+                        phase = if (!isTorReady()) {
+                            CrawlPhase.TOR_OFF
+                        } else {
+                            CrawlPhase.RUNNING
+                        },
+                        message = "Listing load failed — retrying " +
+                            "($attempt/5)" +
+                            if (!isTorReady()) {
+                                "; Tor reconnecting, crawl paused"
+                            } else {
+                                ""
+                            },
+                    )
+                }
+                log("scraper listing retry attempt=$attempt torReady=${isTorReady()}")
+                persist()
+                delayMs(3_000L * attempt)
+            }
+        }
+
         suspend fun processPending(page: Int) {
             while (pendingIndex < pending.size) {
                 maybeRotate()
@@ -453,7 +522,7 @@ class CrawlRunner(
                                 message = "Loading listing page $nextPage",
                             )
                         }
-                        val snapshot = navigator.loadListing(url, config)
+                        val snapshot = loadListingWithTorRetry(url, config)
                         if (snapshot == null) {
                             emit {
                                 it.copy(
@@ -505,7 +574,7 @@ class CrawlRunner(
                                 message = "Loading listing page $pageNumber",
                             )
                         }
-                        val snapshot = navigator.loadListing(listingUrl, config)
+                        val snapshot = loadListingWithTorRetry(listingUrl, config)
                         if (snapshot == null) {
                             emit {
                                 it.copy(
@@ -615,7 +684,7 @@ class CrawlRunner(
                                 page = urlListIndex + 1,
                             )
                         } else {
-                            val snapshot = navigator.loadListing(url, config)
+                            val snapshot = loadListingWithTorRetry(url, config)
                             if (snapshot == null) {
                                 emit {
                                     it.copy(failed = it.failed + 1)

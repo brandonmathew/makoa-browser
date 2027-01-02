@@ -63,6 +63,16 @@ object TorConfig {
             "DNSPort 0",
             "AvoidDiskWrites 1",
             "SafeLogging 1",
+            // Circuit behaviour: Tor manual defaults, explicit.
+            // MaxCircuitDirtiness stays at the 10-minute default:
+            // raising it would link more crawl activity to one
+            // circuit/exit for longer (anonymity tradeoff), and
+            // identity rotation already bounds circuit lifetime.
+            "LearnCircuitBuildTimeout 1",
+            "CircuitBuildTimeout 60",
+            "NewCircuitPeriod 30",
+            "MaxCircuitDirtiness 600",
+            "MaxClientCircuitsPending 32",
         )
         if (bridges.enabled && bridges.bridgeLines.isNotEmpty()) {
             lines += "UseBridges 1"

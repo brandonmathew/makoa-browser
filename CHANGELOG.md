@@ -1,5 +1,59 @@
 # Changelog
 
+## 1.0.4 (versionCode 10) — Tor keeps disconnecting (scraper crawl)
+
+Brandon, on device: "Tor keeps disconnecting" / "I open the
+scraper and it eventually fails cause tor disconnects".
+
+Proven defects (code + tor-android 0.4.9.18.1 AAR inspection):
+- tor-android's TorService is a plain background service (no
+  foregroundServiceType, no startForeground in the AAR). Nothing
+  held process importance, so Android Doze / Samsung battery
+  management could kill Tor while backgrounded or mid-crawl.
+- No auto-recovery existed: STATUS_OFF, binder death, NEWNYM
+  failure, SOCKS-port race, and bootstrap stall all sat in
+  Off/Error until manual restart. No health monitor after On,
+  so silent Tor death left the UI claiming connected.
+- Tor-paused downloads were PAUSED and nothing auto-resumed
+  them when Tor returned; scraper awaitCompletion waited on
+  that pause forever (crawl hung at "Saving").
+- Listing-load failure during a Tor drop was terminal crawl
+  ERROR; an item visited during a drop counted inaccessible.
+
+Fixes:
+- specialUse foreground keepalive service + notification while
+  Tor is desired on (dataSync rejected: 6h/24h cap on
+  Android 15+ would kill long crawls). Optional battery-
+  exemption request in Settings diagnostics with explanation.
+- Auto-recovery with capped backoff (2s..60s) on status OFF,
+  binder death, error broadcast, health-probe failure
+  (circuit-established, 10s interval, 3 strikes), bootstrap
+  stall (90s no progress), port mismatch, NEWNYM failure
+  (full restart, never silent old circuits). Config errors
+  (invalid bridges) never auto-retry. Connectivity callback
+  triggers immediate recovery when network returns.
+- Downloads requeue (never Tor-PAUSED) and auto-resume the
+  exact specified item when Tor returns; socket death while
+  Tor is down requeues instead of terminal FAILED.
+- Crawl: Tor loss = pause at gate with "Tor reconnecting —
+  crawl paused, will resume automatically"; listing loads
+  retry bounded (5), item Tor-loss counts roll back and the
+  exact item retries; counts/rotation counter preserved.
+- Tor transitions, bootstrap %, recovery attempts, network
+  changes, and crawl Tor retries log redacted with timestamps
+  ([tor] / [scraper] lines). Diagnostics: Tor reconnects,
+  last Tor event, battery unrestricted.
+- torrc circuit options explicit at Tor-manual defaults
+  (LearnCircuitBuildTimeout 1, CircuitBuildTimeout 60,
+  NewCircuitPeriod 30, MaxCircuitDirtiness 600 unchanged —
+  raising it would link more crawl activity per circuit,
+  MaxClientCircuitsPending 32).
+
+Device-unproven until Brandon's retest: whether Samsung kills
+the process despite the foreground service, reconnect count
+during a real crawl, and the exact original disconnect cause
+(the new [tor] log lines will prove the sequence if it recurs).
+
 ## 1.0.3 (versionCode 9) — only download what was specified
 
 Brandon, on device: "The video download doesn't start
