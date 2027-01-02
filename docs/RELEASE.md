@@ -45,6 +45,8 @@ signed APK is produced, and how updates work after.
 
 1. Enter the four `MAKOA_*` secrets in GitHub Actions (values
    are in Brandon's backup README / local release-secrets).
+   **Done: Brandon entered the secrets on 2027-01-01.** Signed
+   release build pending CI verification.
 2. CI builds `assembleRelease` (arm64-v8a), verifies with
    `apksigner verify`, reports size + SHA-256, uploads the
    signed APK artifact.
