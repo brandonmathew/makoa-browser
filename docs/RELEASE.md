@@ -47,6 +47,14 @@ signed APK is produced, and how updates work after.
    are in Brandon's backup README / local release-secrets).
    **Done: Brandon entered the secrets on 2027-01-01.** Signed
    release build pending CI verification.
+   Note: the keystore is PKCS12, which has a single password —
+   the key entry is encrypted with the store password and any
+   distinct key password is ignored by keytool at generation.
+   AGP requires keyPassword == storePassword, so the signing
+   config uses the store password for both and the
+   `MAKOA_KEY_PASSWORD` secret is not needed (it may stay or be
+   deleted; the distinct key password in the backup README
+   does not apply — use the store password for both locally).
 2. CI builds `assembleRelease` (arm64-v8a), verifies with
    `apksigner verify`, reports size + SHA-256, uploads the
    signed APK artifact.

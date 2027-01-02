@@ -46,11 +46,9 @@ android {
     val releaseKeystorePath = System.getenv("MAKOA_KEYSTORE_PATH")?.trim()
     val releaseKeystorePassword = System.getenv("MAKOA_KEYSTORE_PASSWORD")?.trim()
     val releaseKeyAlias = System.getenv("MAKOA_KEY_ALIAS")?.trim()
-    val releaseKeyPassword = System.getenv("MAKOA_KEY_PASSWORD")?.trim()
     val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
         !releaseKeystorePassword.isNullOrBlank() &&
-        !releaseKeyAlias.isNullOrBlank() &&
-        !releaseKeyPassword.isNullOrBlank()
+        !releaseKeyAlias.isNullOrBlank()
 
     signingConfigs {
         if (hasReleaseSigning) {
@@ -58,7 +56,15 @@ android {
                 storeFile = file(releaseKeystorePath)
                 storePassword = releaseKeystorePassword
                 keyAlias = releaseKeyAlias
-                keyPassword = releaseKeyPassword
+                // PKCS12 keystores have a single password: the key
+                // entry is encrypted with the store password and
+                // keytool ignores any distinct key password at
+                // generation time. AGP does not ignore it — a
+                // distinct keyPassword fails with
+                // UnrecoverableKeyException (CI runs 53220485112,
+                // 53220892371). So key password = store password.
+                // MAKOA_KEY_PASSWORD secret is not needed.
+                keyPassword = releaseKeystorePassword
             }
         }
     }
