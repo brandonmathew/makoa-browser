@@ -194,14 +194,161 @@ async function findTargetTab(activeUrl) {
   throw new Error("no-active-tab");
 }
 
-// Native command port (app -> extension).
+// Every await in a native-command handler is bounded: a
+// promise that never settles must become an honest error reply,
+// never silence (v1.0.1 collect-page timed out natively with no
+// page-snapshot-error because an await below never settled).
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(
+      () => reject(new Error(label + "-timeout")), ms)),
+  ]);
+}
+
+// Self-contained page collector, run via tabs.executeScript so
+// collection does not depend on the declarative content script
+// or on content-script native messaging reaching the app.
+// Returns the snapshot object as the executeScript result.
+function makoaCollectPage(itemSelector, mediaSelector) {
+  const MAX_LINKS = 2000;
+  let anchors;
+  try {
+    anchors = itemSelector
+      ? document.querySelectorAll(itemSelector)
+      : document.querySelectorAll("a[href]");
+  } catch (e) {
+    anchors = document.querySelectorAll("a[href]");
+  }
+  const links = [];
+  anchors.forEach((el) => {
+    if (links.length >= MAX_LINKS) return;
+    const href = el.href || el.getAttribute("href");
+    if (!href) return;
+    let absolute;
+    try {
+      absolute = new URL(href, location.href).href;
+    } catch (e) {
+      return;
+    }
+    links.push({
+      url: absolute,
+      text: (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200),
+      rel: el.getAttribute("rel") || "",
+      className: typeof el.className === "string" ? el.className : "",
+      elementId: el.id || "",
+    });
+  });
+  const mediaUrls = [];
+  const selectorMediaUrls = [];
+  const pushTo = (list, value) => {
+    if (!value || list.length >= 500) return;
+    try {
+      const absolute = new URL(value, location.href).href;
+      if (!list.includes(absolute)) list.push(absolute);
+    } catch (e) { /* ignore */ }
+  };
+  if (mediaSelector) {
+    try {
+      document.querySelectorAll(mediaSelector).forEach((el) => {
+        pushTo(selectorMediaUrls, el.currentSrc || el.src || el.href ||
+          el.getAttribute("data-src"));
+      });
+    } catch (e) { /* invalid selector: no selector media */ }
+  }
+  document.querySelectorAll("video, audio, img, source, track")
+    .forEach((el) => pushTo(mediaUrls, el.currentSrc || el.src));
+  return {
+    url: location.href,
+    title: document.title || "",
+    links: links,
+    mediaUrls: mediaUrls,
+    selectorMediaUrls: selectorMediaUrls,
+  };
+}
+
+async function collectFromTab(tab, message) {
+  const itemSelector = message.itemSelector || "";
+  const mediaSelector = message.mediaSelector || "";
+  // Primary: executeScript collector, result returned directly
+  // to the background, which replies over background native
+  // messaging (proven working on device).
+  try {
+    const results = await withTimeout(
+      browser.tabs.executeScript(tab.id, {
+        runAt: "document_idle",
+        code: "(" + makoaCollectPage.toString() + ")(" +
+          JSON.stringify(itemSelector) + "," +
+          JSON.stringify(mediaSelector) + ");",
+      }), 8000, "executeScript-collect");
+    const snapshot = Array.isArray(results) ? results[0] : null;
+    if (snapshot && Array.isArray(snapshot.links)) {
+      return Object.assign({}, snapshot, { collectPath: "executeScript" });
+    }
+    throw new Error("executeScript-collect-empty");
+  } catch (execError) {
+    // Fallback: declarative content script. It replies via
+    // sendNativeMessage from the content context, which the
+    // app now receives via the session-level delegate. Bounded
+    // here only for the send; native side has its own timeout
+    // and the error below is sent if the send itself fails.
+    try {
+      await withTimeout(
+        browser.tabs.sendMessage(tab.id, {
+          type: "collect-page",
+          requestId: message.requestId,
+          itemSelector: itemSelector,
+          mediaSelector: mediaSelector,
+        }), 5000, "content-collect");
+      return null; // content script replies directly to native
+    } catch (sendError) {
+      throw new Error(
+        String(execError && execError.message ? execError.message : execError) +
+        "; content: " +
+        String(sendError && sendError.message ? sendError.message : sendError));
+    }
+  }
+}
+
+// Native command port (app -> extension), with reconnect: a
+// disconnect (seen once in Brandon's v1.0.1 log) must not
+// silently kill native commands for the rest of the session.
 let nativePort = null;
-try {
-  nativePort = browser.runtime.connectNative(NATIVE_APP);
-  nativePort.onMessage.addListener(async (message) => {
+let nativeReconnectMs = 1000;
+function postNative(message) {
+  if (!nativePort) return;
+  try { nativePort.postMessage(message); } catch (e) { /* reconnect pending */ }
+}
+function connectNativePort() {
+  try {
+    nativePort = browser.runtime.connectNative(NATIVE_APP);
+  } catch (e) {
+    nativePort = null;
+    setTimeout(connectNativePort, nativeReconnectMs);
+    return;
+  }
+  nativeReconnectMs = 1000;
+  nativePort.onDisconnect.addListener(() => {
+    nativePort = null;
+    setTimeout(connectNativePort, nativeReconnectMs);
+    nativeReconnectMs = Math.min(nativeReconnectMs * 2, 30000);
+  });
+  nativePort.onMessage.addListener(handleNativeMessage);
+  try {
+    postNative({ type: "hello", version: "0.5.2" });
+  } catch (e) { /* onDisconnect will reconnect */ }
+}
+setInterval(() => {
+  if (nativePort) {
+    try {
+      postNative({ type: "heartbeat" });
+    } catch (e) { /* onDisconnect will reconnect */ }
+  }
+}, 30000);
+async function handleNativeMessage(message) {
     if (!message || typeof message.type !== "string") return;
     if (message.type === "ping") {
-      nativePort.postMessage({ type: "pong" });
+      postNative({ type: "pong" });
     } else if (message.type === "userscripts-sync") {
       userScripts = Array.isArray(message.scripts) ? message.scripts : [];
       pruneInjections();
@@ -217,7 +364,7 @@ try {
         Array.isArray(message.standardOverrideRegexes)
           ? message.standardOverrideRegexes : [];
       scraperOverride = !!message.scraperOverride;
-      nativePort.postMessage({ type: "security-policy-ok", level: securityLevel });
+      postNative({ type: "security-policy-ok", level: securityLevel });
       browser.tabs.query({}).then((tabs) => {
         for (const tab of tabs) {
           browser.tabs.sendMessage(tab.id, {
@@ -228,32 +375,21 @@ try {
         }
       }).catch(() => {});
     } else if (message.type === "collect-page") {
-      // Scraper/auto-detect collection: ask the active tab's
-      // content script to gather links/media (real
-      // querySelectorAll). No content script (JS off, about:)
-      // is an honest error, never a fabricated snapshot.
+      // Always reply: page-snapshot or page-snapshot-error,
+      // bounded. Silence is a bug (v1.0.1 timeout).
       try {
-        const tab = await findTargetTab(message.activeUrl);
-        const collectMessage = {
-          type: "collect-page",
-          requestId: message.requestId,
-          itemSelector: message.itemSelector || "",
-          mediaSelector: message.mediaSelector || "",
-        };
-        try {
-          await browser.tabs.sendMessage(tab.id, collectMessage);
-        } catch (sendError) {
-          // No content script in this page (loaded before the
-          // extension/private-browsing allowance landed, or
-          // with JS off): inject content.js once and retry.
-          // If JS is off this throws too, and that error is
-          // reported honestly below.
-          await browser.tabs.executeScript(tab.id, {
-            file: "content.js",
-            runAt: "document_idle",
-          });
-          await browser.tabs.sendMessage(tab.id, collectMessage);
+        const tab = await withTimeout(
+          findTargetTab(message.activeUrl), 5000, "find-tab");
+        const snapshot = await collectFromTab(tab, message);
+        if (snapshot) {
+          await browser.runtime.sendNativeMessage(NATIVE_APP,
+            Object.assign({
+              type: "page-snapshot",
+              requestId: message.requestId,
+            }, snapshot)).catch(() => {});
         }
+        // snapshot === null: content-script fallback replied
+        // directly to native with the same requestId.
       } catch (e) {
         browser.runtime.sendNativeMessage(NATIVE_APP, {
           type: "page-snapshot-error",
@@ -263,22 +399,21 @@ try {
       }
     } else if (message.type === "inject-proof") {
       try {
-        const tab = await findTargetTab(message.activeUrl);
-        await browser.tabs.executeScript(tab.id, {
+        const tab = await withTimeout(
+          findTargetTab(message.activeUrl), 5000, "find-tab");
+        await withTimeout(browser.tabs.executeScript(tab.id, {
           code: "browser.runtime.sendMessage({type: 'userscript-proof', url: location.href});",
-        });
-        nativePort.postMessage({ type: "inject-proof-ok" });
+        }), 8000, "executeScript-proof");
+        postNative({ type: "inject-proof-ok" });
       } catch (e) {
-        nativePort.postMessage({
+        postNative({
           type: "inject-proof-error",
           error: String(e && e.message ? e.message : e),
         });
       }
     }
-  });
-} catch (e) {
-  // Native messaging unavailable: reporting fails soft.
 }
+connectNativePort();
 
 // --- Security-level script policy (native app is source of truth) ---
 
@@ -575,7 +710,7 @@ function handleGmMessage(message, sender) {
   if (!entry || entry.token !== message.token) return;
   if (message.type === "gm-abort") {
     pendingGmCalls.delete(message.callId);
-    nativePort.postMessage({
+    postNative({
       type: "gm-abort",
       callId: message.callId,
       scriptId,
@@ -586,7 +721,7 @@ function handleGmMessage(message, sender) {
   pendingGmCalls.set(message.callId, {
     tabId, frameId, scriptId, token: entry.token,
   });
-  nativePort.postMessage({
+  postNative({
     type: "gm-call",
     callId: message.callId,
     scriptId,

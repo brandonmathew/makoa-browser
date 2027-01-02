@@ -57,6 +57,12 @@ data class BrowserState(
     /** Bridge background connectNative port is connected. */
     val nativePortConnected: Boolean = false,
     val contentScriptProofCount: Int = 0,
+    /** Wall-clock ms of last content-ready, null if never. */
+    val lastContentReadyAtMs: Long? = null,
+    /** Last page-collection path: executeScript/content-script. */
+    val lastCollectPath: String? = null,
+    /** Last native message type from bridge (heartbeat etc). */
+    val lastNativeMessageType: String? = null,
     /** Accepted media detections since app start (diagnostics). */
     val mediaDetectionsTotal: Int = 0,
     /** Last page-collection failure, redacted (diagnostics). */
@@ -170,6 +176,7 @@ class GeckoEngine(
     private val snapshotRequests =
         mutableMapOf<String, CompletableDeferred<SnapshotOutcome>>()
     private var nativePort: WebExtension.Port? = null
+    private var bridgeExtension: WebExtension? = null
     private var started = false
 
     /**
@@ -326,6 +333,7 @@ class GeckoEngine(
         sessions[tabId] = session
         if (::runtime.isInitialized) {
             session.open(runtime)
+            registerSessionMessageDelegate(session)
             notifyTabActive(
                 session,
                 tabId == _state.value.tabsState.activeTabId,
@@ -625,6 +633,13 @@ class GeckoEngine(
             selectorJson.optString(i).takeIf { it.isNotEmpty() }
                 ?.let { selectorMedia += it }
         }
+        _state.update {
+            it.copy(
+                lastCollectPath = json.optString("collectPath")
+                    .ifEmpty { "content-script" },
+                lastSnapshotError = null,
+            )
+        }
         deferred.complete(
             SnapshotOutcome.Success(
                 PageSnapshot(
@@ -823,7 +838,26 @@ class GeckoEngine(
                         flushPendingLoads()
                         return@accept
                     }
+                    bridgeExtension = extension
                     extension.setMessageDelegate(messageDelegate, NATIVE_APP)
+                    // Content-script native messages are dispatched
+                    // to the SESSION-level delegate, not the
+                    // extension-level one (Mozilla GeckoView docs:
+                    // "To receive messages from the background
+                    // script, call setMessageDelegate on the
+                    // WebExtension object. SessionController.
+                    // setMessageDelegate allows the app to receive
+                    // messages from content scripts."). v1.0.0/1.0.1
+                    // registered only the extension-level delegate,
+                    // so content-ready and page-snapshot replies
+                    // from content.js were dispatched to a session
+                    // messenger with no delegate and lost: device
+                    // proof content-script pages 0, collect timeout
+                    // with no error, while background native
+                    // messaging (media fallback) worked.
+                    sessions.values.forEach { session ->
+                        registerSessionMessageDelegate(session)
+                    }
                     // AWAIT the private-browsing allowance before
                     // declaring ready: all sessions are private,
                     // and v1.0.0 ignored this result — content
@@ -866,6 +900,19 @@ class GeckoEngine(
             )
     }
 
+    private fun registerSessionMessageDelegate(session: GeckoSession) {
+        val extension = bridgeExtension ?: return
+        runCatching {
+            session.webExtensionController.setMessageDelegate(
+                extension, messageDelegate, NATIVE_APP,
+            )
+        }.onFailure { error ->
+            recordExtensionError(
+                "Session message delegate failed: ${error.message}",
+            )
+        }
+    }
+
     private val messageDelegate = object : WebExtension.MessageDelegate {
         override fun onMessage(
             nativeApp: String,
@@ -873,10 +920,18 @@ class GeckoEngine(
             sender: WebExtension.MessageSender,
         ): GeckoResult<Any>? {
             val json = message as? JSONObject ?: return GeckoResult.fromValue(false)
+            _state.update {
+                it.copy(lastNativeMessageType = json.optString("type"))
+            }
             when (json.optString("type")) {
                 "media-detected" -> onMediaDetected(json, sender)
                 "content-ready" -> _state.update {
-                    it.copy(contentScriptProofCount = it.contentScriptProofCount + 1)
+                    it.copy(
+                        contentScriptProofCount =
+                            it.contentScriptProofCount + 1,
+                        lastContentReadyAtMs =
+                            System.currentTimeMillis(),
+                    )
                 }
                 "userscript-proof" -> _state.update {
                     it.copy(userscriptProofReceived = true)
@@ -904,6 +959,12 @@ class GeckoEngine(
             port.setDelegate(object : WebExtension.PortDelegate {
                 override fun onPortMessage(message: Any, port: WebExtension.Port) {
                     val json = message as? JSONObject ?: return
+                    _state.update {
+                        it.copy(
+                            lastNativeMessageType =
+                                json.optString("type"),
+                        )
+                    }
                     when (json.optString("type")) {
                         "inject-proof-error" -> recordExtensionError(
                             "Script injection proof failed: " +

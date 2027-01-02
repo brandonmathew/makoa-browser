@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.0.2 (versionCode 8) — content-script native messaging fix
+
+Root cause proven by Brandon's S25 diagnostics on 1.0.1
+(Tor 100%, native port connected, media detections 15,
+content-script pages 0, snapshot timeout, one native-port
+disconnect) plus Mozilla's GeckoView documentation: native
+messages from a **content script** are dispatched to the
+session-level delegate
+(`session.webExtensionController.setMessageDelegate`), while
+the extension-level delegate
+(`extension.setMessageDelegate`) receives only background
+messages. Makoa registered only the extension-level delegate,
+so `content-ready` and `page-snapshot` replies from
+`content.js` were lost — collect timed out with no error —
+while background native messaging (webRequest media fallback)
+worked. See docs/PHASE6.md for sources.
+
+- Register the session-level message delegate for every
+  session (existing and future).
+- Page collection primary path is now a self-contained
+  `tabs.executeScript` collector returning the snapshot to
+  the background, which replies over proven background native
+  messaging; declarative content script is the fallback.
+  Every await is timeout-bounded; collect always replies
+  snapshot or error, never silence.
+- Native port reconnects with backoff after disconnect;
+  heartbeat + diagnostics (last collect path, last bridge
+  message, last content-ready).
+- Manifest declares `"incognito": "spanning"` explicitly.
+  Bridge extension 0.5.2.
+
 ## 1.0.1 (versionCode 7) — extension tab/content-script fix
 
 Root cause proven by Brandon's S25 diagnostics on 1.0.0
