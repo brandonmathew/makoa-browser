@@ -41,10 +41,12 @@ android {
     // this repo. When the env is absent the release build type is
     // left unsigned rather than failing configuration, so debug
     // CI stays green before secrets are entered.
-    val releaseKeystorePath = System.getenv("MAKOA_KEYSTORE_PATH")
-    val releaseKeystorePassword = System.getenv("MAKOA_KEYSTORE_PASSWORD")
-    val releaseKeyAlias = System.getenv("MAKOA_KEY_ALIAS")
-    val releaseKeyPassword = System.getenv("MAKOA_KEY_PASSWORD")
+    // Trimmed: secret values pasted into GitHub can pick up stray
+    // whitespace/newlines; the real passwords contain none.
+    val releaseKeystorePath = System.getenv("MAKOA_KEYSTORE_PATH")?.trim()
+    val releaseKeystorePassword = System.getenv("MAKOA_KEYSTORE_PASSWORD")?.trim()
+    val releaseKeyAlias = System.getenv("MAKOA_KEY_ALIAS")?.trim()
+    val releaseKeyPassword = System.getenv("MAKOA_KEY_PASSWORD")?.trim()
     val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
         !releaseKeystorePassword.isNullOrBlank() &&
         !releaseKeyAlias.isNullOrBlank() &&
