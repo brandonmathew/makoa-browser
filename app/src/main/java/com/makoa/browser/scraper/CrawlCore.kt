@@ -329,38 +329,6 @@ class CrawlRunner(
             persist()
         }
 
-        suspend fun processItem(item: ItemLink, page: Int) {
-            // Tor loss mid-item must not count the item
-            // inaccessible/failed: pause at gate, retry same item.
-            var torRetries = 0
-            while (true) {
-                val beforeInaccessible = progress.inaccessible
-                val beforeFailed = progress.failed
-                processItemOnce(item, page)
-                val torLost = !isTorReady()
-                val countedBadly =
-                    progress.inaccessible > beforeInaccessible ||
-                        progress.failed > beforeFailed
-                if (!torLost || !countedBadly || torRetries >= 5) return
-                torRetries++
-                // Roll back the Tor-caused count; retry exact item.
-                emit {
-                    it.copy(
-                        inaccessible = beforeInaccessible,
-                        failed = beforeFailed,
-                        message = "Tor reconnecting — crawl paused, " +
-                            "will resume at item ${item.id}",
-                    )
-                }
-                log(
-                    "scraper tor-loss retry id=${item.id} " +
-                        "attempt=$torRetries",
-                )
-                persist()
-                gate()
-            }
-        }
-
         suspend fun processItemOnce(item: ItemLink, page: Int) {
             gate()
             emit {
@@ -444,6 +412,39 @@ class CrawlRunner(
                 }
             }
         }
+
+        suspend fun processItem(item: ItemLink, page: Int) {
+            // Tor loss mid-item must not count the item
+            // inaccessible/failed: pause at gate, retry same item.
+            var torRetries = 0
+            while (true) {
+                val beforeInaccessible = progress.inaccessible
+                val beforeFailed = progress.failed
+                processItemOnce(item, page)
+                val torLost = !isTorReady()
+                val countedBadly =
+                    progress.inaccessible > beforeInaccessible ||
+                        progress.failed > beforeFailed
+                if (!torLost || !countedBadly || torRetries >= 5) return
+                torRetries++
+                // Roll back the Tor-caused count; retry exact item.
+                emit {
+                    it.copy(
+                        inaccessible = beforeInaccessible,
+                        failed = beforeFailed,
+                        message = "Tor reconnecting — crawl paused, " +
+                            "will resume at item ${item.id}",
+                    )
+                }
+                log(
+                    "scraper tor-loss retry id=${item.id} " +
+                        "attempt=$torRetries",
+                )
+                persist()
+                gate()
+            }
+        }
+
 
         suspend fun loadListingWithTorRetry(
             url: String,
