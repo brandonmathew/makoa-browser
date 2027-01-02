@@ -25,10 +25,13 @@ signed APK is produced, and how updates work after.
    and deletes the decoded keystore. If secrets are absent CI
    skips release steps with a notice and stays green on debug.
    No keystore/password material is in this repo.
-2. **Final app icon.** Placeholder adaptive icon ships now.
-   Options discussed: makoa shark, honu, abstract mark.
-   Brandon picks (or supplies artwork — placed byte-identical,
-   never processed).
+2. **Final app icon — DONE 2027-01-01.** Abstract teal globe
+   with concentric dashed purple/teal onion rings on deep navy
+   (#141942); Brandon rejected the shark version — no shark.
+   Adaptive icon (navy background layer, globe+rings foreground
+   inside the safe zone, monochrome/themed variant, round icon,
+   legacy mipmap densities); mask previews (circle/squircle/
+   rounded-square) visually verified, rings unclipped.
 3. **HLS default quality.** Implemented as highest available,
    configurable per site config and per manual download.
    Confirm or change the default.
