@@ -102,16 +102,33 @@ function reportMedia(details, mimeType, contentLength) {
   }
 }
 
-browser.webRequest.onHeadersReceived.addListener(
-  (details) => {
-    const mimeType = headerValue(details.responseHeaders, "content-type");
-    if (!isLikelyMedia(details.url, mimeType)) return;
-    const length = headerValue(details.responseHeaders, "content-length");
-    reportMedia(details, mimeType, length ? parseInt(length, 10) : null);
-  },
-  { urls: ["<all_urls>"] },
-  ["responseHeaders"]
-);
+// Listener registration is guarded: an unguarded throw here
+// would kill background evaluation before connectNative below,
+// silently taking down media detection AND native commands.
+function reportExtensionError(context, error) {
+  try {
+    browser.runtime.sendNativeMessage(NATIVE_APP, {
+      type: "extension-error",
+      message: context + ": " +
+        String(error && error.message ? error.message : error),
+    }).catch(() => {});
+  } catch (e) { /* native side unreachable */ }
+}
+
+try {
+  browser.webRequest.onHeadersReceived.addListener(
+    (details) => {
+      const mimeType = headerValue(details.responseHeaders, "content-type");
+      if (!isLikelyMedia(details.url, mimeType)) return;
+      const length = headerValue(details.responseHeaders, "content-length");
+      reportMedia(details, mimeType, length ? parseInt(length, 10) : null);
+    },
+    { urls: ["<all_urls>"] },
+    ["responseHeaders"]
+  );
+} catch (e) {
+  reportExtensionError("webRequest.onHeadersReceived registration", e);
+}
 
 if (browser.webNavigation && browser.webNavigation.onCommitted) {
   browser.webNavigation.onCommitted.addListener((details) => {
@@ -154,6 +171,29 @@ browser.runtime.onMessage.addListener((message, sender) => {
   }).catch(() => {});
 });
 
+/*
+ * Finds the tab native commands should act on. Primary: the
+ * extension registry's active tab (the app now calls
+ * webExtensionController.setTabActive; v1.0.0 never did, so
+ * this query returned empty on device — "no-active-tab").
+ * Fallback, belt-and-braces: all tabs, matched against the
+ * native-known active URL, else the first http(s) tab.
+ */
+async function findTargetTab(activeUrl) {
+  const active = await browser.tabs.query({
+    active: true, currentWindow: true,
+  }).catch(() => []);
+  if (active.length > 0) return active[0];
+  const all = await browser.tabs.query({}).catch(() => []);
+  const webTabs = all.filter((tab) => isInjectableUrl(tab.url));
+  if (activeUrl) {
+    const match = webTabs.find((tab) => tab.url === activeUrl);
+    if (match) return match;
+  }
+  if (webTabs.length > 0) return webTabs[0];
+  throw new Error("no-active-tab");
+}
+
 // Native command port (app -> extension).
 let nativePort = null;
 try {
@@ -193,14 +233,27 @@ try {
       // querySelectorAll). No content script (JS off, about:)
       // is an honest error, never a fabricated snapshot.
       try {
-        const tabs = await browser.tabs.query({ active: true, currentWindow: true });
-        if (tabs.length === 0) throw new Error("no-active-tab");
-        await browser.tabs.sendMessage(tabs[0].id, {
+        const tab = await findTargetTab(message.activeUrl);
+        const collectMessage = {
           type: "collect-page",
           requestId: message.requestId,
           itemSelector: message.itemSelector || "",
           mediaSelector: message.mediaSelector || "",
-        });
+        };
+        try {
+          await browser.tabs.sendMessage(tab.id, collectMessage);
+        } catch (sendError) {
+          // No content script in this page (loaded before the
+          // extension/private-browsing allowance landed, or
+          // with JS off): inject content.js once and retry.
+          // If JS is off this throws too, and that error is
+          // reported honestly below.
+          await browser.tabs.executeScript(tab.id, {
+            file: "content.js",
+            runAt: "document_idle",
+          });
+          await browser.tabs.sendMessage(tab.id, collectMessage);
+        }
       } catch (e) {
         browser.runtime.sendNativeMessage(NATIVE_APP, {
           type: "page-snapshot-error",
@@ -210,15 +263,11 @@ try {
       }
     } else if (message.type === "inject-proof") {
       try {
-        const tabs = await browser.tabs.query({ active: true, currentWindow: true });
-        if (tabs.length > 0) {
-          await browser.tabs.executeScript(tabs[0].id, {
-            code: "browser.runtime.sendMessage({type: 'userscript-proof', url: location.href});",
-          });
-          nativePort.postMessage({ type: "inject-proof-ok" });
-        } else {
-          nativePort.postMessage({ type: "inject-proof-error", error: "no-active-tab" });
-        }
+        const tab = await findTargetTab(message.activeUrl);
+        await browser.tabs.executeScript(tab.id, {
+          code: "browser.runtime.sendMessage({type: 'userscript-proof', url: location.href});",
+        });
+        nativePort.postMessage({ type: "inject-proof-ok" });
       } catch (e) {
         nativePort.postMessage({
           type: "inject-proof-error",
@@ -261,15 +310,19 @@ function scriptAllowedForPage(pageUrl) {
   return pageUrl.startsWith("https://") || isOnionUrl(pageUrl);
 }
 
-browser.webRequest.onBeforeRequest.addListener(
-  (details) => {
-    if (details.type !== "script") return {};
-    const pageUrl = details.documentUrl || details.originUrl || "";
-    return scriptAllowedForPage(pageUrl) ? {} : { cancel: true };
-  },
-  { urls: ["<all_urls>"] },
-  ["blocking"]
-);
+try {
+  browser.webRequest.onBeforeRequest.addListener(
+    (details) => {
+      if (details.type !== "script") return {};
+      const pageUrl = details.documentUrl || details.originUrl || "";
+      return scriptAllowedForPage(pageUrl) ? {} : { cancel: true };
+    },
+    { urls: ["<all_urls>"] },
+    ["blocking"]
+  );
+} catch (e) {
+  reportExtensionError("webRequest.onBeforeRequest registration", e);
+}
 
 // --- Userscripts ---------------------------------------------------
 //

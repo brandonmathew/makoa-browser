@@ -14,6 +14,11 @@
  */
 
 (function () {
+  // The background script may inject this file manually into a
+  // page that predates the extension (collect-page retry).
+  // Guard against double registration in the same page.
+  if (globalThis.__makoaBridgeContentLoaded) return;
+  globalThis.__makoaBridgeContentLoaded = true;
   const NATIVE_APP = "makoa";
   const seen = new Set();
 

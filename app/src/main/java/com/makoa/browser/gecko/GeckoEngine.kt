@@ -4,6 +4,8 @@ package com.makoa.browser.gecko
 
 import android.annotation.SuppressLint
 import android.content.Context
+import com.makoa.browser.crash.CrashLog
+import com.makoa.browser.crash.Redactor
 import com.makoa.browser.media.DetectedMedia
 import com.makoa.browser.media.MediaClassifier
 import com.makoa.browser.media.MediaAttribution
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -51,7 +54,15 @@ data class BrowserState(
      */
     val userscriptStandardOverride: Boolean = false,
     val extensionReady: Boolean = false,
+    /** Bridge background connectNative port is connected. */
+    val nativePortConnected: Boolean = false,
     val contentScriptProofCount: Int = 0,
+    /** Accepted media detections since app start (diagnostics). */
+    val mediaDetectionsTotal: Int = 0,
+    /** Last page-collection failure, redacted (diagnostics). */
+    val lastSnapshotError: String? = null,
+    /** Last bridge-extension failure, redacted (diagnostics). */
+    val lastExtensionError: String? = null,
     val userscriptProofReceived: Boolean = false,
     /** null = not checked yet; true/false = critical prefs read-back. */
     val proxyPrefsVerified: Boolean? = null,
@@ -73,6 +84,33 @@ data class BrowserState(
     val canGoBack: Boolean get() = activeTab.canGoBack
     val canGoForward: Boolean get() = activeTab.canGoForward
     val detectedMedia: List<DetectedMedia> get() = activeTab.detectedMedia
+}
+
+/**
+ * Result of a bridge-extension page collection. Failures carry
+ * the actual (redacted) error — v1.0.0 discarded it and the UI
+ * guessed a cause, which hid the proven no-active-tab failure
+ * on Brandon's S25 (2027-01-01).
+ */
+sealed interface SnapshotOutcome {
+    data class Success(val snapshot: PageSnapshot) : SnapshotOutcome
+    data class Failure(val error: String) : SnapshotOutcome
+}
+
+/**
+ * Snapshot failures a single reload-and-retry can plausibly fix:
+ * the page predates the extension/private-browsing allowance,
+ * was loaded with JS off, or the extension tab registry had not
+ * caught up. Pure, unit-tested.
+ */
+internal fun isRetryableSnapshotError(error: String): Boolean {
+    val lower = error.lowercase()
+    return lower.contains("no-active-tab") ||
+        lower.contains("receiving end does not exist") ||
+        lower.contains("could not establish connection") ||
+        lower.contains("no matching message handler") ||
+        lower.contains("timeout") ||
+        lower.contains("native-port-not-connected")
 }
 
 /**
@@ -130,9 +168,20 @@ class GeckoEngine(
 
     private val sessions = mutableMapOf<Long, GeckoSession>()
     private val snapshotRequests =
-        mutableMapOf<String, CompletableDeferred<PageSnapshot?>>()
+        mutableMapOf<String, CompletableDeferred<SnapshotOutcome>>()
     private var nativePort: WebExtension.Port? = null
     private var started = false
+
+    /**
+     * Loads requested before the bridge extension finished
+     * installing + private-browsing allowance. A page loaded in
+     * that window gets no content script (proven on device:
+     * content-script pages stayed 0), so http loads queue here
+     * and flush when the extension is ready — or when install
+     * definitively fails, so browsing never deadlocks on it.
+     */
+    private val pendingLoads = mutableMapOf<Long, String>()
+    private var extensionInstallFailed = false
 
     fun sessionFor(tabId: Long): GeckoSession? = sessions[tabId]
     val activeSession: GeckoSession?
@@ -183,8 +232,12 @@ class GeckoEngine(
             _state.update { it.copy(proxyPrefsVerified = ok) }
         }
 
-        openSessionFor(_state.value.tabsState.activeTabId)
+        // Extension first: its install + private-browsing
+        // allowance must land before any page can load without
+        // a content script. loadInTab also gates on readiness.
         installBridgeExtension()
+        openSessionFor(_state.value.tabsState.activeTabId)
+        setActiveSession(_state.value.tabsState.activeTabId)
     }
 
     // --- Tabs -------------------------------------------------------
@@ -218,7 +271,9 @@ class GeckoEngine(
     }
 
     fun closeTab(id: Long) {
+        pendingLoads.remove(id)
         sessions.remove(id)?.let { session ->
+            notifyTabActive(session, false)
             runCatching { session.stop() }
             runCatching { session.close() }
         }
@@ -231,6 +286,25 @@ class GeckoEngine(
     private fun setActiveSession(activeId: Long) {
         sessions.forEach { (id, session) ->
             runCatching { session.setActive(id == activeId) }
+            // GeckoView extension tab registry is separate from
+            // session activity: without setTabActive the bridge
+            // background sees NO active tab (tabs.query active
+            // returns empty) — proven on Brandon's S25
+            // 2027-01-01 ("no-active-tab", content pages 0).
+            // API verified in GeckoView 162 sources:
+            // WebExtensionController.setTabActive(session, active).
+            notifyTabActive(session, id == activeId)
+        }
+    }
+
+    private fun notifyTabActive(session: GeckoSession, active: Boolean) {
+        if (!::runtime.isInitialized) return
+        runCatching {
+            runtime.webExtensionController.setTabActive(session, active)
+        }.onFailure { error ->
+            recordExtensionError(
+                "setTabActive failed: ${error.message}",
+            )
         }
     }
 
@@ -252,6 +326,10 @@ class GeckoEngine(
         sessions[tabId] = session
         if (::runtime.isInitialized) {
             session.open(runtime)
+            notifyTabActive(
+                session,
+                tabId == _state.value.tabsState.activeTabId,
+            )
             session.loadUri("about:blank")
         }
         return session
@@ -275,6 +353,25 @@ class GeckoEngine(
         if (!isTorReady() && url != "about:blank") {
             updateTab(tabId) {
                 it.copy(lastError = "Blocked: Tor is not connected yet")
+            }
+            return
+        }
+        // Gate on bridge-extension readiness (install + private
+        // browsing allowance): a page loaded before that lands
+        // gets no content script — no media scan, no scraper
+        // collection — for its whole lifetime. Queue the load;
+        // it flushes on ready, or on definitive install failure
+        // so browsing never deadlocks on the extension.
+        if (url != "about:blank" &&
+            !_state.value.extensionReady &&
+            !extensionInstallFailed
+        ) {
+            pendingLoads[tabId] = url
+            updateTab(tabId) {
+                it.copy(
+                    lastError = "Waiting for bridge extension " +
+                        "before loading…",
+                )
             }
             return
         }
@@ -406,29 +503,84 @@ class GeckoEngine(
     /**
      * Asks the bridge extension to collect links/media from the
      * active tab (real querySelectorAll when selectors are given).
-     * Returns null on timeout / no content script (JS-off page).
+     * Failures carry the actual error (never discarded): callers
+     * decide retry vs report, and the error is recorded in
+     * diagnostics + the redacted log.
      */
+    suspend fun collectActivePageResult(
+        itemSelector: String = "",
+        mediaSelector: String = "",
+        timeoutMs: Long = 10_000,
+    ): SnapshotOutcome {
+        val port = nativePort
+            ?: return snapshotFailure("native-port-not-connected")
+        val requestId = "snap-${System.nanoTime()}"
+        val deferred = CompletableDeferred<SnapshotOutcome>()
+        synchronized(snapshotRequests) {
+            snapshotRequests[requestId] = deferred
+        }
+        val sent = runCatching {
+            port.postMessage(
+                JSONObject()
+                    .put("type", "collect-page")
+                    .put("requestId", requestId)
+                    .put("itemSelector", itemSelector)
+                    .put("mediaSelector", mediaSelector)
+                    // Belt-and-braces tab lookup: if the
+                    // extension registry has no active tab, the
+                    // background matches this URL among all tabs.
+                    .put("activeUrl", _state.value.activeTab.url),
+            )
+        }.isSuccess
+        if (!sent) {
+            synchronized(snapshotRequests) {
+                snapshotRequests.remove(requestId)
+            }
+            return snapshotFailure("native-port-post-failed")
+        }
+        val result = withTimeoutOrNull(timeoutMs) { deferred.await() }
+        synchronized(snapshotRequests) { snapshotRequests.remove(requestId) }
+        return result ?: snapshotFailure("timeout")
+    }
+
     suspend fun collectActivePage(
         itemSelector: String = "",
         mediaSelector: String = "",
         timeoutMs: Long = 10_000,
-    ): PageSnapshot? {
-        val port = nativePort ?: return null
-        val requestId = "snap-${System.nanoTime()}"
-        val deferred = CompletableDeferred<PageSnapshot?>()
-        synchronized(snapshotRequests) {
-            snapshotRequests[requestId] = deferred
+    ): PageSnapshot? =
+        (collectActivePageResult(itemSelector, mediaSelector, timeoutMs)
+            as? SnapshotOutcome.Success)?.snapshot
+
+    private fun snapshotFailure(error: String): SnapshotOutcome.Failure {
+        val safe = Redactor.redact(error)
+        _state.update { it.copy(lastSnapshotError = safe) }
+        CrashLog.logError(appContext, "extension", "page-snapshot: $safe")
+        return SnapshotOutcome.Failure(safe)
+    }
+
+    /**
+     * Reloads the active tab (JS forced on: callers use this
+     * under the visible Standard override) and waits for load
+     * to finish. Used by auto-detect when the current page
+     * predates the extension or was loaded with JS off.
+     */
+    suspend fun reloadActiveTabAndWait(timeoutMs: Long = 30_000): Boolean {
+        val session = activeSession ?: return false
+        if (!isTorReady()) return false
+        val url = _state.value.activeTab.url
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            return false
         }
-        port.postMessage(
-            JSONObject()
-                .put("type", "collect-page")
-                .put("requestId", requestId)
-                .put("itemSelector", itemSelector)
-                .put("mediaSelector", mediaSelector),
-        )
-        val result = withTimeoutOrNull(timeoutMs) { deferred.await() }
-        synchronized(snapshotRequests) { snapshotRequests.remove(requestId) }
-        return result
+        session.settings.allowJavascript = true
+        session.reload()
+        delay(500)
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val tab = _state.value.activeTab
+            if (!tab.isLoading && tab.progress >= 100) return true
+            delay(250)
+        }
+        return false
     }
 
     private fun onPageSnapshot(json: JSONObject) {
@@ -437,7 +589,13 @@ class GeckoEngine(
             snapshotRequests.remove(requestId)
         } ?: return
         if (json.optString("type") == "page-snapshot-error") {
-            deferred.complete(null)
+            // Propagate the background's actual error (v1.0.0
+            // discarded it, hiding the no-active-tab cause).
+            deferred.complete(
+                snapshotFailure(
+                    json.optString("error").ifEmpty { "unknown" },
+                ),
+            )
             return
         }
         val links = mutableListOf<PageLink>()
@@ -468,12 +626,14 @@ class GeckoEngine(
                 ?.let { selectorMedia += it }
         }
         deferred.complete(
-            PageSnapshot(
-                url = json.optString("url"),
-                title = json.optString("title"),
-                links = links,
-                mediaUrls = media,
-                selectorMediaUrls = selectorMedia,
+            SnapshotOutcome.Success(
+                PageSnapshot(
+                    url = json.optString("url"),
+                    title = json.optString("title"),
+                    links = links,
+                    mediaUrls = media,
+                    selectorMediaUrls = selectorMedia,
+                ),
             ),
         )
     }
@@ -518,7 +678,9 @@ class GeckoEngine(
      * fresh tab so no old state rides the new circuits.
      */
     fun clearSiteDataAndResetTabs(onDone: () -> Unit = {}) {
+        pendingLoads.clear()
         sessions.values.forEach { session ->
+            notifyTabActive(session, false)
             runCatching { session.stop() }
             runCatching { session.purgeHistory() }
             runCatching { session.close() }
@@ -557,7 +719,30 @@ class GeckoEngine(
             _state.update { it.copy(lastError = "Bridge extension port not connected yet") }
             return
         }
-        port.postMessage(JSONObject().put("type", "inject-proof"))
+        port.postMessage(
+            JSONObject()
+                .put("type", "inject-proof")
+                .put("activeUrl", _state.value.activeTab.url),
+        )
+    }
+
+    /** Records an extension failure in state + redacted log. */
+    private fun recordExtensionError(message: String) {
+        val safe = Redactor.redact(message)
+        _state.update {
+            it.copy(lastExtensionError = safe, lastError = safe)
+        }
+        CrashLog.logError(appContext, "extension", safe)
+    }
+
+    /** Flushes loads queued behind extension readiness. */
+    private fun flushPendingLoads() {
+        if (pendingLoads.isEmpty()) return
+        val queued = pendingLoads.toMap()
+        pendingLoads.clear()
+        queued.forEach { (tabId, url) ->
+            if (sessions.containsKey(tabId)) loadInTab(tabId, url)
+        }
     }
 
     private fun updateTab(id: Long, transform: (TabState) -> TabState) {
@@ -611,23 +796,72 @@ class GeckoEngine(
     // --- Bridge extension ---------------------------------------------
 
     private fun installBridgeExtension() {
+        // Deadlock guard for the load gate: if install/allowance
+        // never resolves, release queued loads and say so.
+        android.os.Handler(android.os.Looper.getMainLooper())
+            .postDelayed({
+                if (!_state.value.extensionReady &&
+                    !extensionInstallFailed
+                ) {
+                    extensionInstallFailed = true
+                    recordExtensionError(
+                        "Bridge extension not ready after 20s; " +
+                            "loads released without it",
+                    )
+                    flushPendingLoads()
+                }
+            }, 20_000)
         runtime.webExtensionController
             .ensureBuiltIn(EXTENSION_URI, EXTENSION_ID)
             .accept(
                 { extension ->
                     if (extension == null) {
-                        _state.update { it.copy(lastError = "Bridge extension failed to install") }
+                        extensionInstallFailed = true
+                        recordExtensionError(
+                            "Bridge extension failed to install",
+                        )
+                        flushPendingLoads()
                         return@accept
                     }
                     extension.setMessageDelegate(messageDelegate, NATIVE_APP)
+                    // AWAIT the private-browsing allowance before
+                    // declaring ready: all sessions are private,
+                    // and v1.0.0 ignored this result — content
+                    // scripts never ran (device proof:
+                    // content-script pages 0). extensionReady
+                    // gates page loads, so readiness must mean
+                    // the allowance actually landed.
                     runtime.webExtensionController
                         .setAllowedInPrivateBrowsing(extension, true)
-                    _state.update { it.copy(extensionReady = true) }
+                        .accept(
+                            {
+                                _state.update {
+                                    it.copy(extensionReady = true)
+                                }
+                                // Re-assert tab activity now the
+                                // extension exists.
+                                setActiveSession(
+                                    _state.value.tabsState.activeTabId,
+                                )
+                                flushPendingLoads()
+                            },
+                            { error ->
+                                extensionInstallFailed = true
+                                recordExtensionError(
+                                    "Bridge extension private-" +
+                                        "browsing allowance failed: " +
+                                        "${error?.message}",
+                                )
+                                flushPendingLoads()
+                            },
+                        )
                 },
                 { error ->
-                    _state.update {
-                        it.copy(lastError = "Bridge extension error: ${error?.message}")
-                    }
+                    extensionInstallFailed = true
+                    recordExtensionError(
+                        "Bridge extension error: ${error?.message}",
+                    )
+                    flushPendingLoads()
                 },
             )
     }
@@ -656,22 +890,25 @@ class GeckoEngine(
                     json.optLong("scriptId", -1L),
                     json.optString("message"),
                 )
+                "extension-error" -> recordExtensionError(
+                    json.optString("message")
+                        .ifEmpty { "unknown extension error" },
+                )
             }
             return GeckoResult.fromValue(true)
         }
 
         override fun onConnect(port: WebExtension.Port) {
             nativePort = port
+            _state.update { it.copy(nativePortConnected = true) }
             port.setDelegate(object : WebExtension.PortDelegate {
                 override fun onPortMessage(message: Any, port: WebExtension.Port) {
                     val json = message as? JSONObject ?: return
                     when (json.optString("type")) {
-                        "inject-proof-error" -> _state.update {
-                            it.copy(
-                                lastError = "Script injection proof failed: " +
-                                    json.optString("error"),
-                            )
-                        }
+                        "inject-proof-error" -> recordExtensionError(
+                            "Script injection proof failed: " +
+                                json.optString("error"),
+                        )
                         // GM calls and script console/menu traffic:
                         // only ever accepted on this background port.
                         "gm-call", "gm-abort" ->
@@ -680,7 +917,17 @@ class GeckoEngine(
                 }
 
                 override fun onDisconnect(port: WebExtension.Port) {
-                    if (nativePort === port) nativePort = null
+                    if (nativePort === port) {
+                        nativePort = null
+                        _state.update {
+                            it.copy(nativePortConnected = false)
+                        }
+                        CrashLog.logError(
+                            appContext,
+                            "extension",
+                            "native port disconnected",
+                        )
+                    }
                 }
             })
             port.postMessage(JSONObject().put("type", "ping"))
@@ -735,6 +982,9 @@ class GeckoEngine(
             source = json.optString("source").takeIf { it.isNotEmpty() }
                 ?: "webRequest",
         )
+        _state.update {
+            it.copy(mediaDetectionsTotal = it.mediaDetectionsTotal + 1)
+        }
         updateTab(tabId) { tab ->
             tab.copy(
                 detectedMedia = MediaAttribution.merge(tab.detectedMedia, detected),

@@ -190,7 +190,9 @@ class ScreenshotTest {
         tabsState = tabsState(tab),
         securityLevel = level,
         extensionReady = true,
+        nativePortConnected = true,
         contentScriptProofCount = 1,
+        mediaDetectionsTotal = 3,
         proxyPrefsVerified = true,
     )
 

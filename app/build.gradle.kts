@@ -25,8 +25,8 @@ android {
         // libraries, but opting into Android 17 target behavior
         // (e.g. ACCESS_LOCAL_NETWORK) is a separate, deliberate step.
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.0.0"
+        versionCode = 7
+        versionName = "1.0.1"
 
         // S25 is arm64-v8a; single-ABI keeps the Gecko+Tor+IPtProxy
         // APK size sane. Other ABIs are a later, explicit decision.

@@ -10,6 +10,9 @@ import com.makoa.browser.downloads.HttpStatusException
 import com.makoa.browser.downloads.TorHttpClient
 import com.makoa.browser.downloads.TorNotReadyException
 import com.makoa.browser.gecko.GeckoEngine
+import com.makoa.browser.gecko.SnapshotOutcome
+import com.makoa.browser.gecko.isRetryableSnapshotError
+import com.makoa.browser.settings.SecurityLevel
 import com.makoa.browser.media.DetectedMedia
 import com.makoa.browser.media.MediaClassifier
 import com.makoa.browser.media.MediaKind
@@ -44,6 +47,31 @@ internal fun mediaFromUrls(
             source = source,
         )
     }
+}
+
+/**
+ * Auto-detect failure dialog text: states what actually failed.
+ * Never assumes the user forgot to load a page (v1.0.0 did, and
+ * hid the proven no-active-tab extension failure). Pure,
+ * unit-tested.
+ */
+internal fun autoDetectFailureMessage(
+    outcome: SnapshotOutcome.Failure,
+): String = when (outcome.error) {
+    "no-links" ->
+        "This page was read, but it has no links to detect " +
+            "from. Open a listing page with item links, then " +
+            "auto-detect."
+    "native-port-not-connected" ->
+        "The bridge extension is not connected yet, so the " +
+            "page could not be read. Wait for Tor/extension " +
+            "startup, then try again. (native-port-not-connected)"
+    "timeout" ->
+        "The extension did not answer while reading this page " +
+            "(timeout). Reload the page and try auto-detect " +
+            "again."
+    else ->
+        "Extension could not read this page: ${outcome.error}"
 }
 
 internal fun mergeMedia(
@@ -652,19 +680,42 @@ class ScraperController(
     fun autoDetectCurrentPage() {
         if (_autoDetect.value is AutoDetectUiState.Loading) return
         _autoDetect.value = AutoDetectUiState.Loading
+        // If the page was loaded under Safer/Safest, JS may be
+        // off in it and no content script exists to answer.
+        // The Standard override only helps after a reload.
+        val jsMayBeOff = gecko.state.value.effectiveSecurityLevel !=
+            SecurityLevel.STANDARD
         gecko.setScraperStandardOverride(true)
         scope.launch {
             try {
-                val snapshot = gecko.collectActivePage()
-                if (snapshot == null || snapshot.links.isEmpty()) {
-                    _autoDetect.value = AutoDetectUiState.Failed(
-                        "Could not read the current page. Load a " +
-                            "listing page first, then auto-detect.",
-                    )
-                } else {
-                    _autoDetect.value = AutoDetectUiState.Ready(
-                        AutoDetect.propose(snapshot),
-                    )
+                if (jsMayBeOff) gecko.reloadActiveTabAndWait()
+                var outcome = gecko.collectActivePageResult()
+                if (outcome is SnapshotOutcome.Failure &&
+                    isRetryableSnapshotError(outcome.error)
+                ) {
+                    // Bounded single retry: reload once (page may
+                    // predate the extension) and collect again.
+                    if (gecko.reloadActiveTabAndWait()) {
+                        outcome = gecko.collectActivePageResult()
+                    }
+                }
+                _autoDetect.value = when (outcome) {
+                    is SnapshotOutcome.Success ->
+                        if (outcome.snapshot.links.isEmpty()) {
+                            AutoDetectUiState.Failed(
+                                autoDetectFailureMessage(
+                                    SnapshotOutcome.Failure("no-links"),
+                                ),
+                            )
+                        } else {
+                            AutoDetectUiState.Ready(
+                                AutoDetect.propose(outcome.snapshot),
+                            )
+                        }
+                    is SnapshotOutcome.Failure ->
+                        AutoDetectUiState.Failed(
+                            autoDetectFailureMessage(outcome),
+                        )
                 }
             } catch (e: Exception) {
                 _autoDetect.value = AutoDetectUiState.Failed(

@@ -4,6 +4,17 @@ Makoa v1 is for Brandon only, sideloaded. One finished APK.
 This document records what must be decided before the final
 signed APK is produced, and how updates work after.
 
+**1.0.1 (versionCode 7):** device-proven extension fix.
+Brandon's S25 diagnostics on 1.0.0 showed content-script
+pages 0 and "no-active-tab": the app never called
+`webExtensionController.setTabActive`, and the
+private-browsing allowance result was ignored. Both fixed,
+snapshot errors now surface instead of being discarded,
+bridge extension bumped to 0.5.1. Same signing keystore, so
+1.0.1 installs over 1.0.0 keeping bookmarks/scripts/configs.
+Retest decides: content-script pages > 0, auto-detect on a
+real listing, media badge on a video page.
+
 ## Decisions needed from Brandon
 
 1. **Stable signing keystore — DONE 2027-01-01** (Brandon

@@ -4,7 +4,7 @@ A custom Android Tor browser built on GeckoView, with built-in
 userscripts, media detection, and a configurable site scraper.
 Built for one user, sideloaded; not a Play Store app.
 
-**Status: 1.0.0 release prep (Phase 5).** All v1 features are
+**Status: 1.0.1.** All v1 features are
 implemented and CI-green: tabs, bookmarks, Tor
 status/bridges/new-identity, security levels, hardening, media
 detection, Tor-only downloading (direct + HLS), the built-in

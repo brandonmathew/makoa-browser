@@ -52,12 +52,12 @@ object ComponentVersions {
     const val GECKOVIEW = "162.0.20261218144139"
     const val TOR_ANDROID = "0.4.9.18.1"
     const val IPTPROXY = "5.11.0"
-    const val BRIDGE_EXTENSION = "0.5.0"
+    const val BRIDGE_EXTENSION = "0.5.1"
 }
 
 /** Diagnostics snapshot assembled by MainActivity (no URLs/secrets). */
 data class DiagnosticsInfo(
-    val appVersion: String = "1.0.0 (6)",
+    val appVersion: String = "1.0.1 (7)",
     val torBootstrap: String = "—",
     val bridgesState: String = "off",
     val lastCrash: String = "none recorded",
@@ -334,9 +334,33 @@ fun SettingsScreen(
                     },
                 )
                 DiagnosticRow(
+                    "Native port connected",
+                    if (browserState.nativePortConnected) {
+                        "yes"
+                    } else {
+                        "no"
+                    },
+                )
+                DiagnosticRow(
                     "Content-script pages",
                     browserState.contentScriptProofCount.toString(),
                 )
+                DiagnosticRow(
+                    "Media detections",
+                    browserState.mediaDetectionsTotal.toString(),
+                )
+                if (browserState.lastSnapshotError != null) {
+                    DiagnosticRow(
+                        "Last snapshot error",
+                        browserState.lastSnapshotError,
+                    )
+                }
+                if (browserState.lastExtensionError != null) {
+                    DiagnosticRow(
+                        "Last extension error",
+                        browserState.lastExtensionError,
+                    )
+                }
                 DiagnosticRow(
                     "Security level",
                     browserState.securityLevel.label,

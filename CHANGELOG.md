@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.0.1 (versionCode 7) — extension tab/content-script fix
+
+Root cause proven by Brandon's S25 diagnostics on 1.0.0
+(2027-01-01): Tor 100%, proxy prefs verified, bridge extension
+installed, but content-script pages 0 and last error
+"Script injection proof failed: no-active-tab". Auto-detect
+and media detection therefore never worked on device.
+
+- `webExtensionController.setTabActive(session, active)` now
+  called on tab select/open/close/reset (API verified in
+  GeckoView 162 sources). v1.0.0 never called it, so the
+  bridge background saw no active tab.
+- Private-browsing allowance is awaited before the extension
+  is declared ready; page loads queue behind extension
+  readiness (20s deadlock guard) so no page loads without a
+  content script. Allowance/install failures surface in
+  diagnostics + the redacted log.
+- Background tab lookup falls back to all-tabs + native-known
+  active URL; collect-page re-injects `content.js` once when
+  a page predates the extension. Bridge extension 0.5.1
+  (version bump so `ensureBuiltIn` reinstalls it).
+- Snapshot errors propagate to the dialog, diagnostics
+  (native port, media detections, last snapshot/extension
+  error rows), and the redacted log — no longer discarded.
+  Auto-detect reloads-and-retries once on retryable errors
+  and when the page was loaded with JS off; the failure
+  dialog states the actual error instead of assuming no
+  listing page was loaded.
+- webRequest listener registration guarded so a throw cannot
+  kill background evaluation before `connectNative`.
+
 ## 1.0.0 (versionCode 6) — Phase 5 polish/QA/release prep
 
 - Diagnostics completed: component versions, Tor bootstrap,
