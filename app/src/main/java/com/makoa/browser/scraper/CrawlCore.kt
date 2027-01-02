@@ -142,7 +142,25 @@ object MediaSelection {
                         candidate.url,
                     ))
         }
-        return candidates.minByOrNull { preference.indexOf(it.kind) }
+        // Scope rule: when the config allows video, only video
+        // is downloaded — an image/audio/subtitle on the item
+        // page is never substituted for the specified video.
+        // Non-video kinds are chosen only when the config
+        // allows no video kind at all.
+        // An explicit URL pattern is the specification; the
+        // tier rule never overrides it.
+        val videoAllowed = config.mediaRule != MediaRule.URL_PATTERN &&
+            (MediaKind.HLS in config.allowedKinds ||
+                MediaKind.VIDEO_FILE in config.allowedKinds)
+        val scoped = if (videoAllowed) {
+            candidates.filter {
+                it.kind == MediaKind.HLS ||
+                    it.kind == MediaKind.VIDEO_FILE
+            }
+        } else {
+            candidates
+        }
+        return scoped.minByOrNull { preference.indexOf(it.kind) }
     }
 }
 

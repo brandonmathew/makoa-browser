@@ -925,6 +925,7 @@ class GeckoEngine(
             }
             when (json.optString("type")) {
                 "media-detected" -> onMediaDetected(json, sender)
+                "media-headers" -> onMediaHeaders(json)
                 "content-ready" -> _state.update {
                     it.copy(
                         contentScriptProofCount =
@@ -997,6 +998,44 @@ class GeckoEngine(
         }
     }
 
+    /**
+     * Cookie/Referer the page's own media request carried,
+     * captured by the background script and sent directly to
+     * native (never relayed through the content script).
+     * In-memory only, keyed by media URL; attached to the
+     * detection so a specified download can present the same
+     * session. Never logged or persisted.
+     */
+    private val capturedMediaHeaders = mutableMapOf<String, String>()
+
+    private fun onMediaHeaders(json: JSONObject) {
+        val url = json.optString("url").takeIf { it.isNotEmpty() } ?: return
+        val cookie = json.optString("cookie").takeIf { it.isNotEmpty() }
+            ?: return
+        synchronized(capturedMediaHeaders) {
+            if (capturedMediaHeaders.size > 200) {
+                capturedMediaHeaders.clear()
+            }
+            capturedMediaHeaders[url] = cookie
+        }
+        // Attach to an already-listed detection of the same URL.
+        _state.value.tabsState.tabs.forEach { tab ->
+            if (tab.detectedMedia.any { it.url == url && it.cookieHeader == null }) {
+                updateTab(tab.id) { current ->
+                    current.copy(
+                        detectedMedia = current.detectedMedia.map {
+                            if (it.url == url) {
+                                it.copy(cookieHeader = cookie)
+                            } else {
+                                it
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
     private fun onMediaDetected(
         json: JSONObject,
         sender: WebExtension.MessageSender,
@@ -1029,7 +1068,7 @@ class GeckoEngine(
             pageUrl = pageUrl,
             tabs = _state.value.tabsState.tabs.map { it.id to it.url },
             activeTabId = _state.value.tabsState.activeTabId,
-        )
+        ) ?: return // Unattributable: drop, never guess a tab.
         val detected = DetectedMedia(
             url = url,
             kind = kind,
@@ -1042,6 +1081,9 @@ class GeckoEngine(
                     ?.takeIf { it.isNotEmpty() },
             source = json.optString("source").takeIf { it.isNotEmpty() }
                 ?: "webRequest",
+            cookieHeader = synchronized(capturedMediaHeaders) {
+                capturedMediaHeaders[url]
+            },
         )
         _state.update {
             it.copy(mediaDetectionsTotal = it.mediaDetectionsTotal + 1)

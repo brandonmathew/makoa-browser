@@ -53,6 +53,11 @@ class DownloadEngine(
     val items: StateFlow<List<DownloadItem>> = _items.asStateFlow()
 
     private val speeds = mutableMapOf<Long, Long>()
+    /** Captured Referer/Cookie per download; memory only. */
+    private val transientHeaders = mutableMapOf<Long, DownloadHeaders>()
+    /** Live phase label per active download (connecting etc.). */
+    private val phaseDetail = mutableMapOf<Long, String>()
+    private val lastProgressAtMs = mutableMapOf<Long, Long>()
     private val pauseRequested = mutableSetOf<Long>()
     private val cancelRequested = mutableSetOf<Long>()
     @Volatile private var activeId: Long? = null
@@ -66,16 +71,27 @@ class DownloadEngine(
         scope.launch {
             // Downloads interrupted by process death resume as
             // Paused, never as silently-complete or lost.
+            // Scope rule (v1.0.3): nothing downloads without a
+            // fresh explicit action. Interrupted AND merely-queued
+            // records from a previous session wait as Paused;
+            // only Resume / Start now / a new tap starts them.
             dao.all()
                 .filter {
                     it.status == DownloadStatus.DOWNLOADING.name ||
-                        it.status == DownloadStatus.FINALIZING.name
+                        it.status == DownloadStatus.FINALIZING.name ||
+                        it.status == DownloadStatus.QUEUED.name
                 }
                 .forEach {
                     dao.update(
                         it.copy(
                             status = DownloadStatus.PAUSED.name,
-                            error = "Interrupted — resume to continue",
+                            error = if (
+                                it.status == DownloadStatus.QUEUED.name
+                            ) {
+                                "Waiting — tap Resume or Start now"
+                            } else {
+                                "Interrupted — resume to continue"
+                            },
                         ),
                     )
                 }
@@ -86,8 +102,28 @@ class DownloadEngine(
 
     private suspend fun observeItems() {
         dao.observeAll().collect { records ->
-            _items.value = records.map { it.toItem(speeds[it.id] ?: 0) }
+            _items.value = withDetails(
+                records.map { it.toItem(speeds[it.id] ?: 0) },
+            )
         }
+    }
+
+    private fun withDetails(items: List<DownloadItem>): List<DownloadItem> {
+        val now = System.currentTimeMillis()
+        return items.map { item ->
+            val detail = QueueOrdering.queuedDetail(items, item)
+                ?: QueueOrdering.stallDetail(
+                    item.status,
+                    lastProgressAtMs[item.id] ?: now,
+                    now,
+                )
+                ?: phaseDetail[item.id]
+            item.copy(detail = detail)
+        }
+    }
+
+    private fun refreshDetails() {
+        _items.value = withDetails(_items.value)
     }
 
     // --- Public controls -------------------------------------------
@@ -109,16 +145,71 @@ class DownloadEngine(
                 fallbackStem = fallbackStem(media.kind),
             )
         }
-        enqueue(
-            url = media.url,
-            kind = media.kind,
-            fileName = fileName,
-            pageTitle = media.pageTitle,
-            mimeType = media.mimeType,
-            variantUri = variantUri,
-            totalBytes = media.contentLength ?: -1,
+        // A tap specifies exactly this item: it runs next
+        // (queue priority), and re-tapping an already-queued /
+        // paused / active identical URL starts that record now
+        // instead of creating a duplicate download.
+        val headers = DownloadHeaders(
+            referer = media.pageUrl,
+            cookie = media.cookieHeader,
+            cookieHost = DownloadHeaders.hostOf(media.url),
         )
+        scope.launch {
+            runCatching {
+                val existing = dao.all().firstOrNull {
+                    it.url == media.url &&
+                        (it.variantUri ?: "") == (variantUri ?: "") &&
+                        it.status in setOf(
+                            DownloadStatus.QUEUED.name,
+                            DownloadStatus.PAUSED.name,
+                            DownloadStatus.DOWNLOADING.name,
+                            DownloadStatus.FINALIZING.name,
+                        )
+                }
+                if (existing != null) {
+                    synchronized(transientHeaders) {
+                        transientHeaders[existing.id] = headers
+                    }
+                    startNow(existing.id)
+                } else {
+                    val id = enqueueRecord(
+                        url = media.url,
+                        kind = media.kind,
+                        fileName = fileName,
+                        pageTitle = media.pageTitle,
+                        mimeType = media.mimeType,
+                        variantUri = variantUri,
+                        totalBytes = media.contentLength ?: -1,
+                        queuePriority = System.currentTimeMillis(),
+                    )
+                    synchronized(transientHeaders) {
+                        transientHeaders[id] = headers
+                    }
+                }
+            }.onFailure { e ->
+                CrashLog.logError(
+                    appContext, "download",
+                    "enqueue failed: " +
+                        Redactor.redact(e.message ?: e.javaClass.simpleName),
+                )
+            }
+        }
     }
+
+    /** Headers captured for [media], for the variant picker fetch. */
+    fun headersFor(media: DetectedMedia): Map<String, String> =
+        DownloadHeaders(
+            referer = media.pageUrl,
+            cookie = media.cookieHeader,
+            cookieHost = DownloadHeaders.hostOf(media.url),
+        ).forUrl(media.url)
+
+    private fun headersForRecord(
+        record: DownloadRecord,
+        url: String,
+    ): Map<String, String> =
+        synchronized(transientHeaders) { transientHeaders[record.id] }
+            ?.forUrl(url) ?: emptyMap()
 
     fun enqueue(
         url: String,
@@ -130,8 +221,16 @@ class DownloadEngine(
         totalBytes: Long = -1,
     ) {
         scope.launch {
-            enqueueRecord(url, kind, fileName, pageTitle, mimeType,
-                variantUri, totalBytes)
+            runCatching {
+                enqueueRecord(url, kind, fileName, pageTitle, mimeType,
+                    variantUri, totalBytes)
+            }.onFailure { e ->
+                CrashLog.logError(
+                    appContext, "download",
+                    "enqueue failed: " +
+                        Redactor.redact(e.message ?: e.javaClass.simpleName),
+                )
+            }
         }
     }
 
@@ -155,6 +254,7 @@ class DownloadEngine(
         safFolderUri: String? = null,
         hlsQuality: String? = null,
         originKey: String? = null,
+        queuePriority: Long = 0,
     ): Long = dao.insert(
         DownloadRecord(
             url = url,
@@ -168,6 +268,7 @@ class DownloadEngine(
             safFolderUri = safFolderUri,
             hlsQuality = hlsQuality,
             originKey = originKey,
+            queuePriority = queuePriority,
         ),
     )
 
@@ -216,6 +317,46 @@ class DownloadEngine(
     fun resume(id: Long) = requeue(id)
 
     fun retry(id: Long) = requeue(id)
+
+    /**
+     * Run exactly this item next: highest queue priority, and
+     * the currently-downloading item (if a different one) pauses
+     * so the specified download starts properly instead of
+     * waiting behind unspecified work.
+     */
+    fun startNow(id: Long) {
+        scope.launch {
+            runCatching {
+                val active = activeId
+                if (active != null && active != id) {
+                    synchronized(pauseRequested) { pauseRequested += active }
+                }
+                synchronized(pauseRequested) { pauseRequested -= id }
+                synchronized(cancelRequested) { cancelRequested -= id }
+                dao.byId(id)?.let { record ->
+                    val from = DownloadStatus.fromName(record.status)
+                    if (from != DownloadStatus.DOWNLOADING &&
+                        from != DownloadStatus.FINALIZING &&
+                        from != DownloadStatus.COMPLETED
+                    ) {
+                        dao.update(
+                            record.copy(
+                                status = DownloadStatus.QUEUED.name,
+                                error = null,
+                                queuePriority = System.currentTimeMillis(),
+                            ),
+                        )
+                    }
+                }
+            }.onFailure { e ->
+                CrashLog.logError(
+                    appContext, "download",
+                    "start-now failed: " +
+                        Redactor.redact(e.message ?: e.javaClass.simpleName),
+                )
+            }
+        }
+    }
 
     private fun requeue(id: Long) {
         scope.launch {
@@ -271,9 +412,12 @@ class DownloadEngine(
 
     // --- HLS/DASH inspection for the picker -------------------------
 
-    suspend fun fetchHlsMaster(url: String): HlsMasterPlaylist =
+    suspend fun fetchHlsMaster(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+    ): HlsMasterPlaylist =
         withContext(Dispatchers.IO) {
-            val (response, bytes) = httpClient().getBytes(url)
+            val (response, bytes) = httpClient().getBytes(url, headers = headers)
             response.close()
             val text = bytes.toString(Charsets.UTF_8)
             if (HlsPlaylist.isMasterPlaylist(text)) {
@@ -299,9 +443,25 @@ class DownloadEngine(
 
     private suspend fun workerLoop() {
         while (true) {
-            val next = dao.all()
-                .filter { it.status == DownloadStatus.QUEUED.name }
-                .minByOrNull { it.createdAtMs }
+            // The loop itself must never die silently: a throw
+            // here previously left everything Queued forever.
+            val next = try {
+                dao.all()
+                    .filter { it.status == DownloadStatus.QUEUED.name }
+                    .sortedWith(
+                        compareByDescending<DownloadRecord> { it.queuePriority }
+                            .thenBy { it.createdAtMs },
+                    )
+                    .firstOrNull()
+            } catch (e: Exception) {
+                CrashLog.logError(
+                    appContext, "download",
+                    "worker queue read failed, retrying: " +
+                        Redactor.redact(e.message ?: e.javaClass.simpleName),
+                )
+                delay(2_000)
+                continue
+            }
             if (next == null) {
                 delay(500)
                 continue
@@ -319,6 +479,10 @@ class DownloadEngine(
                     it.copy(status = DownloadStatus.CANCELED.name, error = null)
                 }
             } catch (e: TorNotReadyException) {
+                CrashLog.logError(
+                    appContext, "download",
+                    "paused: Tor not connected",
+                )
                 updateRecord(next.id) {
                     it.copy(
                         status = DownloadStatus.PAUSED.name,
@@ -336,6 +500,9 @@ class DownloadEngine(
                 }
             } finally {
                 speeds.remove(next.id)
+                phaseDetail.remove(next.id)
+                lastProgressAtMs.remove(next.id)
+                refreshDetails()
                 synchronized(pauseRequested) { pauseRequested -= next.id }
                 synchronized(cancelRequested) { cancelRequested -= next.id }
                 activeId = null
@@ -348,6 +515,9 @@ class DownloadEngine(
         if (!isTorReady()) throw TorNotReadyException()
         val kind = runCatching { MediaKind.valueOf(record.kind) }
             .getOrDefault(MediaKind.UNKNOWN)
+        phaseDetail[record.id] = "Connecting over Tor\u2026"
+        lastProgressAtMs[record.id] = System.currentTimeMillis()
+        refreshDetails()
         updateRecord(record.id) {
             it.copy(status = DownloadStatus.DOWNLOADING.name, error = null)
         }
@@ -370,8 +540,11 @@ class DownloadEngine(
         val client = httpClient()
         var response = client.get(
             record.url,
+            headers = headersForRecord(record, record.url),
             rangeStart = offset.takeIf { it > 0 },
         )
+        phaseDetail[record.id] = "Waiting for first byte\u2026"
+        refreshDetails()
         try {
             if (offset > 0 && response.status == 200) {
                 // Server ignored Range: restart from zero honestly.
@@ -470,17 +643,38 @@ class DownloadEngine(
         // user-picked variant still gets its separate audio
         // rendition; a direct media-playlist URL yields one
         // implicit variant with no renditions.
-        val master = fetchHlsMaster(record.url)
+        val master = fetchHlsMaster(
+            record.url,
+            headersForRecord(record, record.url),
+        )
         if (master.hasDrm) {
             throw IOException("This stream is DRM-protected and cannot be downloaded")
         }
-        val variant = master.variants.firstOrNull { it.uri == record.variantUri }
-            ?: HlsQualitySelection.choose(master.variants, record.hlsQuality)
-            ?: throw IOException("No playable variant in HLS playlist")
+        // Scope rule: a user-picked variant is exact. If the
+        // re-fetched master no longer lists it (rotated signed
+        // URLs), fail honestly instead of silently downloading
+        // a different quality than specified. Only scraper
+        // quality rules (no picked variant) choose by rule.
+        val variant = if (record.variantUri != null) {
+            master.variants.firstOrNull { it.uri == record.variantUri }
+                ?: throw IOException(
+                    "The quality you picked is no longer listed by " +
+                        "the stream (links rotated). Reload the page " +
+                        "and pick again — nothing else was downloaded " +
+                        "in its place.",
+                )
+        } else {
+            HlsQualitySelection.choose(master.variants, record.hlsQuality)
+                ?: throw IOException("No playable variant in HLS playlist")
+        }
         val variantUri = variant.uri
         val audioUri = master.audioRenditionFor(variant)?.uri
-        val videoPlaylist = fetchMediaPlaylist(client, variantUri)
-        val audioPlaylist = audioUri?.let { fetchMediaPlaylist(client, it) }
+        val videoPlaylist = fetchMediaPlaylist(
+            client, variantUri, headersForRecord(record, variantUri),
+        )
+        val audioPlaylist = audioUri?.let {
+            fetchMediaPlaylist(client, it, headersForRecord(record, it))
+        }
         if (videoPlaylist.isLive || audioPlaylist?.isLive == true) {
             throw IOException(
                 "This is a live stream — it has no finished file to download",
@@ -514,6 +708,7 @@ class DownloadEngine(
 
         downloadPlaylistSegments(
             client = client,
+            record = record,
             playlist = videoPlaylist,
             outputFile = videoPartial,
             alreadyDone = progress.videoSegmentsDone,
@@ -528,6 +723,7 @@ class DownloadEngine(
         if (audioPlaylist != null) {
             downloadPlaylistSegments(
                 client = client,
+                record = record,
                 playlist = audioPlaylist,
                 outputFile = audioPartial,
                 alreadyDone = progress.audioSegmentsDone,
@@ -597,14 +793,16 @@ class DownloadEngine(
     private fun fetchMediaPlaylist(
         client: TorHttpClient,
         url: String,
+        headers: Map<String, String> = emptyMap(),
     ): HlsMediaPlaylist {
-        val (response, bytes) = client.getBytes(url)
+        val (response, bytes) = client.getBytes(url, headers = headers)
         response.close()
         return HlsPlaylist.parseMedia(bytes.toString(Charsets.UTF_8), url)
     }
 
     private suspend fun downloadPlaylistSegments(
         client: TorHttpClient,
+        record: DownloadRecord,
         playlist: HlsMediaPlaylist,
         outputFile: File,
         alreadyDone: Int,
@@ -621,6 +819,7 @@ class DownloadEngine(
             checkControl(downloadId)
             fetchSegmentToFile(
                 client = client,
+                headers = headersForRecord(record, initUri),
                 url = initUri,
                 rangeStart = playlist.initByteRangeOffset,
                 rangeLength = playlist.initByteRangeLength,
@@ -648,7 +847,11 @@ class DownloadEngine(
                             val keyUri = key.uri
                                 ?: throw IOException("Encrypted segment has no key URI")
                             keyCache.getOrPut(keyUri) {
-                                val (resp, bytes) = client.getBytes(keyUri, maxBytes = 1024)
+                                val (resp, bytes) = client.getBytes(
+                                    keyUri,
+                                    maxBytes = 1024,
+                                    headers = headersForRecord(record, keyUri),
+                                )
                                 resp.close()
                                 if (bytes.size != 16) {
                                     throw IOException("HLS decryption key is not 16 bytes")
@@ -660,6 +863,7 @@ class DownloadEngine(
                     truncateTo(outputFile, segmentStartLength)
                     fetchSegmentToFile(
                         client = client,
+                        headers = headersForRecord(record, segment.uri),
                         url = segment.uri,
                         rangeStart = segment.byteRangeOffset,
                         rangeLength = segment.byteRangeLength,
@@ -691,12 +895,15 @@ class DownloadEngine(
                 }
             }
             done = segmentNumber + 1
+            lastProgressAtMs[downloadId] = System.currentTimeMillis()
+            phaseDetail.remove(downloadId)
             onSegmentDone(done, outputFile.length())
         }
     }
 
     private fun fetchSegmentToFile(
         client: TorHttpClient,
+        headers: Map<String, String> = emptyMap(),
         url: String,
         rangeStart: Long?,
         rangeLength: Long?,
@@ -713,6 +920,7 @@ class DownloadEngine(
         }
         val response = client.get(
             url,
+            headers = headers,
             rangeStart = rangeStart,
             rangeEnd = rangeEnd,
         )
@@ -773,6 +981,8 @@ class DownloadEngine(
                 if (read < 0) break
                 output.write(buffer, 0, read)
                 written += read
+                lastProgressAtMs[downloadId] = System.currentTimeMillis()
+                phaseDetail.remove(downloadId)
                 val now = System.currentTimeMillis()
                 if (now - lastTimeMs >= 1_000) {
                     val speed = (alreadyHave + written - lastBytes) * 1000 /

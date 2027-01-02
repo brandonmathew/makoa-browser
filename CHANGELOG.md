@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.0.3 (versionCode 9) — only download what was specified
+
+Brandon, on device: "The video download doesn't start
+properly" / "It should only download what was specified."
+Audit-proven mechanisms that could fetch or start something
+other than the exact specified item, all fixed:
+
+- A fresh manual tap (and the new Start now button) runs
+  exactly that item next, pausing a different active download;
+  it no longer waits behind earlier queued work. Re-tapping an
+  identical queued/paused/active URL starts that record
+  instead of duplicating it.
+- Queued records from a previous session no longer auto-start
+  on launch; they wait as Paused until Resume/Start now.
+- A user-picked HLS quality is exact: if the re-fetched master
+  no longer lists it, the download fails with a named message
+  instead of silently substituting another variant.
+- Media attribution no longer falls back to the active tab:
+  unattributable detections are dropped, so another page's
+  media cannot appear in this page's list.
+- Scraper: selector configs download only selector matches
+  (no sniffed-HLS substitution); video configs never
+  substitute image/audio/subtitle for the specified video;
+  sniffed media must belong to the item page.
+- Downloads now send the page Referer/Origin and, for the
+  captured host only, the Cookie header the player's own
+  request carried (bridge extension 0.5.3 captures it;
+  in-memory only, never persisted or logged). HTTP 403/404/
+  410/429 failures explain themselves in the UI.
+- Queue honesty: queue position / waiting-behind labels,
+  connecting and waiting-for-first-byte states, stall
+  detection after 45s without data, error text for every
+  non-complete state.
+- Worker loop and enqueue paths can no longer die silently:
+  exceptions are logged (redacted) and the worker retries;
+  Tor-pause, enqueue, variant-picker, and HTTP failures log.
+
+Still device-unproven until Brandon's retest: cookie capture
+visibility in GeckoView webRequest, CDN acceptance of the
+re-fetch with page session headers, start-now behavior with a
+real stuck queue.
+
 ## 1.0.2 (versionCode 8) — content-script native messaging fix
 
 Root cause proven by Brandon's S25 diagnostics on 1.0.1

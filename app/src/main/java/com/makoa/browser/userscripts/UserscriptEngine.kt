@@ -240,7 +240,7 @@ class UserscriptEngine(
                 "info",
                 JSONObject()
                     .put("scriptHandler", "Makoa Browser")
-                    .put("version", "1.0.2")
+                    .put("version", "1.0.3")
                     .put(
                         "script",
                         JSONObject()

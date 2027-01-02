@@ -39,8 +39,10 @@ class MediaAttributionTest {
                 activeTabId = 1L,
             ),
         )
+        // Scope rule: unattributable media is dropped, never
+        // assigned to the active tab.
         assertEquals(
-            1L,
+            null,
             MediaAttribution.resolveTabId(
                 sessionTabId = 99L,
                 pageUrl = "http://unknown.onion/",

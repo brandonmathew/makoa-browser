@@ -159,7 +159,10 @@ class VisibleTabNavigator(
                 mediaSelector = config.mediaSelector,
                 timeoutMs = 3_000,
             )
-            media = collectMedia(config, tab.detectedMedia, snapshot)
+            media = collectMedia(
+                config, tab.detectedMedia, snapshot,
+                gecko.state.value.activeTab.url,
+            )
             if (media.isNotEmpty() ||
                 System.currentTimeMillis() >= mediaDeadline
             ) {
@@ -178,20 +181,18 @@ class VisibleTabNavigator(
         config: SiteConfig,
         sniffed: List<DetectedMedia>,
         snapshot: PageSnapshot?,
+        itemPageUrl: String? = null,
     ): List<DetectedMedia> {
         if (config.mediaRule == MediaRule.SELECTOR) {
-            val selected = mediaFromUrls(
+            // Scope rule: a selector config downloads exactly
+            // what the selector matches. No sniffed-HLS
+            // substitution when it matches nothing.
+            return mediaFromUrls(
                 snapshot?.selectorMediaUrls ?: emptyList(),
                 snapshot?.url,
                 snapshot?.title,
                 source = "selector",
             )
-            // Selector may point at an element whose stream the
-            // sniffer saw as HLS; keep sniffed HLS as a candidate
-            // only when the selector found nothing downloadable.
-            return selected.ifEmpty {
-                sniffed.filter { it.kind == MediaKind.HLS }
-            }
         }
         val fromPage = mediaFromUrls(
             snapshot?.mediaUrls ?: emptyList(),
@@ -199,7 +200,20 @@ class VisibleTabNavigator(
             snapshot?.title,
             source = "content",
         )
-        return mergeMedia(sniffed, fromPage)
+        // Sniffed media must belong to this item page, not a
+        // listing or another tab that leaked into attribution.
+        val scopedSniffed = sniffed.filter { media ->
+            val page = media.pageUrl
+            page == null || itemPageUrl == null ||
+                samePage(page, itemPageUrl)
+        }
+        return mergeMedia(scopedSniffed, fromPage)
+    }
+
+    private fun samePage(a: String, b: String): Boolean {
+        fun norm(url: String) = url.substringBefore('#')
+            .substringBefore('?').trimEnd('/').lowercase()
+        return norm(a) == norm(b)
     }
 
     private suspend fun waitForUrl(url: String, timeoutMs: Long): Boolean {

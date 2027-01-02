@@ -94,6 +94,13 @@ data class DownloadItem(
     val variantUri: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
     val completedAtMs: Long = 0,
+    /** Higher runs sooner; a fresh manual tap / Start now sets it. */
+    val queuePriority: Long = 0,
+    /**
+     * Live queue/phase detail computed by the engine (position,
+     * waiting-behind, connecting, stalled). Display only.
+     */
+    val detail: String? = null,
 ) {
     /** 0..1 progress, or null when indeterminate. */
     val progressFraction: Float?
@@ -167,5 +174,100 @@ object MediaContentVerification {
                     "(login wall or error page)",
             )
         }
+    }
+}
+
+/**
+ * Queue ordering (v1.0.3 scope rule): the item the user just
+ * specified runs next — manual enqueue and Start now carry a
+ * fresh [DownloadItem.queuePriority]; everything else is FIFO.
+ * Pure and unit-tested.
+ */
+object QueueOrdering {
+    fun next(items: List<DownloadItem>): DownloadItem? =
+        items.filter { it.status == DownloadStatus.QUEUED }
+            .sortedWith(
+                compareByDescending<DownloadItem> { it.queuePriority }
+                    .thenBy { it.createdAtMs },
+            )
+            .firstOrNull()
+
+    /** 1-based position among queued items, or null if not queued. */
+    fun positionOf(items: List<DownloadItem>, id: Long): Int? {
+        val queued = items.filter { it.status == DownloadStatus.QUEUED }
+            .sortedWith(
+                compareByDescending<DownloadItem> { it.queuePriority }
+                    .thenBy { it.createdAtMs },
+            )
+        val index = queued.indexOfFirst { it.id == id }
+        return if (index < 0) null else index + 1
+    }
+
+    fun queuedDetail(items: List<DownloadItem>, item: DownloadItem): String? {
+        if (item.status != DownloadStatus.QUEUED) return null
+        val position = positionOf(items, item.id) ?: return null
+        val active = items.firstOrNull {
+            it.status == DownloadStatus.DOWNLOADING ||
+                it.status == DownloadStatus.FINALIZING
+        }
+        return when {
+            position == 1 && active == null -> "Next in queue"
+            position == 1 && active != null ->
+                "Next — waiting for \u201C${active.fileName}\u201D"
+            else -> "Queue position $position"
+        }
+    }
+
+    /** Named stall state; null while data is flowing. */
+    fun stallDetail(
+        status: DownloadStatus,
+        lastProgressAtMs: Long,
+        nowMs: Long,
+        stallAfterMs: Long = 45_000,
+    ): String? {
+        if (status != DownloadStatus.DOWNLOADING) return null
+        val idleMs = nowMs - lastProgressAtMs
+        if (idleMs < stallAfterMs) return null
+        return "Stalled — no data for ${idleMs / 1000}s " +
+            "(slow Tor circuit or server); Pause/Cancel to stop it"
+    }
+}
+
+/**
+ * Headers for a specified download, captured at detection time.
+ * Referer/Origin identify the page the user was on; Cookie is
+ * sent ONLY to the host the captured request went to. Held in
+ * memory only — never persisted (page URLs and cookies do not
+ * belong in the downloads database) and never logged.
+ */
+data class DownloadHeaders(
+    val referer: String? = null,
+    val cookie: String? = null,
+    /** Host the cookie was captured for. */
+    val cookieHost: String? = null,
+) {
+    fun forUrl(url: String): Map<String, String> {
+        val headers = mutableMapOf<String, String>()
+        referer?.takeIf { it.isNotBlank() }?.let { ref ->
+            headers["Referer"] = ref
+            originOf(ref)?.let { headers["Origin"] = it }
+        }
+        val host = hostOf(url)
+        if (!cookie.isNullOrBlank() && host != null &&
+            cookieHost != null && host.equals(cookieHost, ignoreCase = true)
+        ) {
+            headers["Cookie"] = cookie
+        }
+        return headers
+    }
+
+    companion object {
+        fun hostOf(url: String): String? =
+            Regex("^https?://([^/?#:]+)", RegexOption.IGNORE_CASE)
+                .find(url.trim())?.groupValues?.get(1)
+
+        fun originOf(url: String): String? =
+            Regex("^(https?://[^/?#]+)", RegexOption.IGNORE_CASE)
+                .find(url.trim())?.groupValues?.get(1)
     }
 }

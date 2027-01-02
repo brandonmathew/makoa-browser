@@ -339,9 +339,20 @@ class MainActivity : ComponentActivity() {
                             variantPicker = try {
                                 VariantPickerState.Ready(
                                     media,
-                                    app.downloadEngine.fetchHlsMaster(media.url),
+                                    app.downloadEngine.fetchHlsMaster(
+                                        media.url,
+                                        app.downloadEngine.headersFor(media),
+                                    ),
                                 )
                             } catch (e: Exception) {
+                                CrashLog.logError(
+                                    this@MainActivity, "download",
+                                    "variant picker failed: " +
+                                        Redactor.redact(
+                                            e.message
+                                                ?: e.javaClass.simpleName,
+                                        ),
+                                )
                                 VariantPickerState.Failed(
                                     media,
                                     Redactor.redact(
@@ -578,6 +589,7 @@ class MainActivity : ComponentActivity() {
                         onBack = { screen = Screen.BROWSER },
                         onPause = { app.downloadEngine.pause(it) },
                         onResume = { app.downloadEngine.resume(it) },
+                        onStartNow = { app.downloadEngine.startNow(it) },
                         onRetry = { app.downloadEngine.retry(it) },
                         onCancel = { app.downloadEngine.cancel(it) },
                         onDelete = { app.downloadEngine.delete(it) },

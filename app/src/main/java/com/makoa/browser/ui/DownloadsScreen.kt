@@ -57,6 +57,7 @@ fun DownloadsScreen(
     onBack: () -> Unit,
     onPause: (Long) -> Unit,
     onResume: (Long) -> Unit,
+    onStartNow: (Long) -> Unit = {},
     onRetry: (Long) -> Unit,
     onCancel: (Long) -> Unit,
     onDelete: (Long) -> Unit,
@@ -124,6 +125,7 @@ fun DownloadsScreen(
                     item = item,
                     onPause = onPause,
                     onResume = onResume,
+                    onStartNow = onStartNow,
                     onRetry = onRetry,
                     onCancel = onCancel,
                     onDelete = onDelete,
@@ -161,6 +163,7 @@ private fun DownloadRow(
     item: DownloadItem,
     onPause: (Long) -> Unit,
     onResume: (Long) -> Unit,
+    onStartNow: (Long) -> Unit,
     onRetry: (Long) -> Unit,
     onCancel: (Long) -> Unit,
     onDelete: (Long) -> Unit,
@@ -228,9 +231,20 @@ private fun DownloadRow(
                 }
             }
 
+            if (item.detail != null &&
+                item.status != DownloadStatus.COMPLETED
+            ) {
+                Spacer(Modifier.height(MakoaSpacing.xs))
+                Text(
+                    text = item.detail,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (item.error != null &&
-                (item.status == DownloadStatus.FAILED ||
-                    item.status == DownloadStatus.PAUSED)
+                item.status != DownloadStatus.COMPLETED
             ) {
                 Spacer(Modifier.height(MakoaSpacing.xs))
                 Text(
@@ -255,8 +269,19 @@ private fun DownloadRow(
             Spacer(Modifier.height(MakoaSpacing.sm))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 when (item.status) {
-                    DownloadStatus.DOWNLOADING,
                     DownloadStatus.QUEUED,
+                    -> {
+                        TextButton(onClick = { onStartNow(item.id) }) {
+                            Text("Start now", maxLines = 1)
+                        }
+                        TextButton(onClick = { onPause(item.id) }) {
+                            Text("Pause", maxLines = 1)
+                        }
+                        TextButton(onClick = { onCancel(item.id) }) {
+                            Text("Cancel", maxLines = 1)
+                        }
+                    }
+                    DownloadStatus.DOWNLOADING,
                     -> {
                         TextButton(onClick = { onPause(item.id) }) {
                             Text("Pause", maxLines = 1)
@@ -266,6 +291,9 @@ private fun DownloadRow(
                         }
                     }
                     DownloadStatus.PAUSED -> {
+                        TextButton(onClick = { onStartNow(item.id) }) {
+                            Text("Start now", maxLines = 1)
+                        }
                         TextButton(onClick = { onResume(item.id) }) {
                             Text("Resume", maxLines = 1)
                         }
@@ -386,7 +414,7 @@ fun MediaListDialog(
                     )
                 } else {
                     LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
-                        items(media) { item ->
+                        items(media, key = { it.url }) { item ->
                             MediaRow(
                                 item = item,
                                 onDownload = onDownload,

@@ -51,6 +51,8 @@ data class DownloadRecord(
     val originKey: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
     val completedAtMs: Long = 0,
+    /** Higher runs sooner (manual tap / Start now). */
+    val queuePriority: Long = 0,
 ) {
     fun toItem(speedBytesPerSec: Long = 0): DownloadItem = DownloadItem(
         id = id,
@@ -71,6 +73,7 @@ data class DownloadRecord(
         variantUri = variantUri,
         createdAtMs = createdAtMs,
         completedAtMs = completedAtMs,
+        queuePriority = queuePriority,
     )
 }
 
@@ -94,6 +97,7 @@ fun DownloadItem.toRecord(partialPath: String? = null): DownloadRecord =
         partialPath = partialPath,
         createdAtMs = createdAtMs,
         completedAtMs = completedAtMs,
+        queuePriority = queuePriority,
     )
 
 @Dao
@@ -128,7 +132,7 @@ interface DownloadDao {
     suspend fun clearFinished()
 }
 
-@Database(entities = [DownloadRecord::class], version = 2, exportSchema = false)
+@Database(entities = [DownloadRecord::class], version = 3, exportSchema = false)
 abstract class DownloadDatabase : RoomDatabase() {
     abstract fun downloadDao(): DownloadDao
 
@@ -155,13 +159,23 @@ abstract class DownloadDatabase : RoomDatabase() {
             }
         }
 
+        /** v1.0.3 queue priority; existing records keep FIFO order. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE downloads ADD COLUMN " +
+                        "queuePriority INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
         fun get(context: Context): DownloadDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     DownloadDatabase::class.java,
                     "makoa-downloads.db",
-                ).addMigrations(MIGRATION_1_2)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build().also { instance = it }
             }
     }

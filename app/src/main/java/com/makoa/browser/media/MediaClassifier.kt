@@ -21,6 +21,13 @@ data class DetectedMedia(
     val pageTitle: String? = null,
     /** "webRequest", "content", or "mse" (blob/MediaSource element). */
     val source: String = "webRequest",
+    /**
+     * Cookie header the page's own request carried, captured by
+     * the bridge extension. In-memory only: never persisted,
+     * never logged. Lets a specified download present the same
+     * session the player used.
+     */
+    val cookieHeader: String? = null,
     val detectedAtMs: Long = System.currentTimeMillis(),
 ) {
     /**
@@ -55,19 +62,41 @@ data class DetectedMedia(
  */
 object MediaAttribution {
 
+    /**
+     * Exact session first, then exact page URL, then a unique
+     * same-origin tab. Returns null when nothing matches: media
+     * is dropped rather than attributed to whatever tab happens
+     * to be active — the list must only contain media from the
+     * page it claims (v1.0.3 scope fix; the old active-tab
+     * fallback could surface another page's media as this
+     * page's, and a tap would download the wrong thing).
+     * [activeTabId] is retained for call-site compatibility and
+     * is deliberately not a fallback.
+     */
     fun resolveTabId(
         sessionTabId: Long?,
         pageUrl: String?,
         tabs: List<Pair<Long, String>>,
         activeTabId: Long,
-    ): Long {
+    ): Long? {
         if (sessionTabId != null && tabs.any { it.first == sessionTabId }) {
             return sessionTabId
         }
         if (pageUrl != null) {
             tabs.firstOrNull { it.second == pageUrl }?.let { return it.first }
+            val origin = originOf(pageUrl)
+            if (origin != null) {
+                val sameOrigin = tabs.filter { originOf(it.second) == origin }
+                if (sameOrigin.size == 1) return sameOrigin[0].first
+            }
         }
-        return activeTabId
+        return null
+    }
+
+    private fun originOf(url: String): String? {
+        val match = Regex("^(https?://[^/?#]+)", RegexOption.IGNORE_CASE)
+            .find(url.trim()) ?: return null
+        return match.groupValues[1].lowercase()
     }
 
     /**
@@ -94,6 +123,7 @@ object MediaAttribution {
             } else {
                 current.kind
             },
+            cookieHeader = current.cookieHeader ?: incoming.cookieHeader,
         )
         if (merged == current) return existing
         return existing.toMutableList().also { it[index] = merged }

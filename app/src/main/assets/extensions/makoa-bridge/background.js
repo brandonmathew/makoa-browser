@@ -115,6 +115,33 @@ function reportExtensionError(context, error) {
   } catch (e) { /* native side unreachable */ }
 }
 
+// Capture the Cookie header the page's own media request
+// carried, so a user-specified download can present the same
+// session (hotlink/cookie-gated CDNs 403 otherwise). Sent
+// directly to native, never relayed through the content
+// script, never stored by the extension beyond this map.
+const cookieByUrl = new Map();
+try {
+  browser.webRequest.onBeforeSendHeaders.addListener(
+    (details) => {
+      if (!isLikelyMedia(details.url, null)) return;
+      const cookie = headerValue(details.requestHeaders, "cookie");
+      if (!cookie) return;
+      if (cookieByUrl.size > 200) cookieByUrl.clear();
+      cookieByUrl.set(details.url, cookie);
+      browser.runtime.sendNativeMessage(NATIVE_APP, {
+        type: "media-headers",
+        url: details.url,
+        cookie: cookie,
+      }).catch(() => {});
+    },
+    { urls: ["<all_urls>"] },
+    ["requestHeaders"]
+  );
+} catch (e) {
+  reportExtensionError("webRequest.onBeforeSendHeaders registration", e);
+}
+
 try {
   browser.webRequest.onHeadersReceived.addListener(
     (details) => {

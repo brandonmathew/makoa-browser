@@ -26,7 +26,7 @@ class ExtensionAssetsTest {
     fun manifestDeclaresSpanningAndContentMessaging() {
         val manifest = asset("manifest.json")
         assertTrue(manifest.contains("\"incognito\": \"spanning\""))
-        assertTrue(manifest.contains("\"version\": \"0.5.2\""))
+        assertTrue(manifest.contains("\"version\": \"0.5.3\""))
         assertTrue(manifest.contains("\"nativeMessagingFromContent\""))
         assertTrue(manifest.contains("\"geckoViewAddons\""))
         assertTrue(manifest.contains("\"nativeMessaging\""))

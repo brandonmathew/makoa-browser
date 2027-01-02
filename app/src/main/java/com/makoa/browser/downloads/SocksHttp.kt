@@ -17,8 +17,21 @@ import javax.net.ssl.SSLSocketFactory
 class TorNotReadyException : IOException("Tor is not connected")
 
 /** HTTP failure. Messages never contain the URL (redaction rule). */
-class HttpStatusException(val status: Int) :
-    IOException("Server returned HTTP $status")
+class HttpStatusException(val status: Int) : IOException(
+    when (status) {
+        403 -> "Server returned HTTP 403 — the site refused the " +
+            "download request (hotlink protection, cookie-gated, " +
+            "or an IP-bound link). Play it in the page, then " +
+            "download from the media badge so the request carries " +
+            "the page session."
+        404, 410 -> "Server returned HTTP $status — the file is " +
+            "gone or the link expired. Reload the page and " +
+            "download the fresh detection."
+        429 -> "Server returned HTTP 429 — rate limited. " +
+            "Wait, then Retry."
+        else -> "Server returned HTTP $status"
+    },
+)
 
 /**
  * Minimal HTTP/1.1 client that can ONLY speak through the loopback
