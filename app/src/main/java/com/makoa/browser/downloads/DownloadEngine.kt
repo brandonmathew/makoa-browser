@@ -285,14 +285,46 @@ class DownloadEngine(
         id: Long,
         waitWhilePaused: () -> Boolean = { true },
     ): DownloadItem? {
+        var lastChangeAt = System.currentTimeMillis()
+        var lastSignature = ""
         while (true) {
             val record = dao.byId(id) ?: return null
             val status = DownloadStatus.fromName(record.status)
+            val signature = "${record.status}:${record.downloadedBytes}"
+            if (signature != lastSignature) {
+                lastSignature = signature
+                lastChangeAt = System.currentTimeMillis()
+            }
             when {
                 status.isTerminal || status == DownloadStatus.FAILED ->
                     return record.toItem()
                 status == DownloadStatus.PAUSED && !waitWhilePaused() ->
                     return record.toItem()
+                status == DownloadStatus.PAUSED && isTorReady() &&
+                    waitWhilePaused() -> {
+                    // Legacy Tor-pause (pre-1.0.4 records) or a
+                    // pause nobody owns: Tor is back, resume the
+                    // exact item instead of waiting forever. This
+                    // was the crawl-stuck-after-first-video hang.
+                    CrashLog.logError(
+                        appContext, "download",
+                        "awaitCompletion auto-resuming paused id=$id " +
+                            "(Tor ready)",
+                    )
+                    resume(id)
+                    delay(1_000)
+                }
+                System.currentTimeMillis() - lastChangeAt > 180_000 &&
+                    status != DownloadStatus.DOWNLOADING -> {
+                    CrashLog.logError(
+                        appContext, "download",
+                        "awaitCompletion stalled id=$id " +
+                            "status=${record.status} for 180s",
+                    )
+                    lastChangeAt = System.currentTimeMillis()
+                    if (status == DownloadStatus.QUEUED) resume(id)
+                    delay(1_000)
+                }
                 else -> delay(500)
             }
         }

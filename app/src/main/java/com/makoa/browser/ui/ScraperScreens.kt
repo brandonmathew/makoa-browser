@@ -1043,8 +1043,8 @@ fun CrawlProgressScreen(
         }
         if (torState !is TorState.On && progress.isActive) {
             NoteCard(
-                "Tor is not connected. The crawl is paused and " +
-                    "nothing goes direct; it resumes when Tor is on.",
+                "Tor reconnecting — crawl paused, will resume " +
+                    "automatically. Nothing goes direct.",
             )
         }
         NoteCard(
@@ -1064,6 +1064,9 @@ fun CrawlProgressScreen(
             },
         )
         StatRow("Current ID", progress.currentId ?: "—")
+        if (progress.awaiting.isNotBlank()) {
+            StatRow("Waiting on", progress.awaiting)
+        }
         StatRow("Saved", progress.saved.toString())
         StatRow("Skipped (already saved)", progress.skippedExisting.toString())
         StatRow("Inaccessible", progress.inaccessible.toString())

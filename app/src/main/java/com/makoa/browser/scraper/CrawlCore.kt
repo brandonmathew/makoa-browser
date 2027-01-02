@@ -30,6 +30,8 @@ data class CrawlProgress(
     val rotations: Int = 0,
     val successesSinceRotation: Int = 0,
     val message: String = "",
+    /** What the crawl is waiting on right now (UI + watchdog). */
+    val awaiting: String = "",
     val hasResumeState: Boolean = false,
 ) {
     val isActive: Boolean
@@ -272,6 +274,7 @@ class CrawlRunner(
                         emit {
                             it.copy(
                                 phase = CrawlPhase.TOR_OFF,
+                                awaiting = "Waiting for Tor",
                                 message = "Tor reconnecting — crawl " +
                                     "paused, will resume automatically. " +
                                     "Nothing goes direct.",
@@ -283,6 +286,7 @@ class CrawlRunner(
                         emit {
                             it.copy(
                                 phase = CrawlPhase.PAUSED,
+                                awaiting = "Paused by user",
                                 message = "Paused",
                             )
                         }
@@ -310,6 +314,7 @@ class CrawlRunner(
             gate()
             emit {
                 it.copy(
+                    awaiting = "Rotating Tor identity",
                     message = "New Tor identity after " +
                         "${progress.successesSinceRotation} saves",
                 )
@@ -337,6 +342,7 @@ class CrawlRunner(
                     currentId = item.id,
                     itemIndex = pendingIndex + 1,
                     itemTotal = listingTotal,
+                    awaiting = "Loading next item",
                     message = "Checking item ${item.id}",
                 )
             }
@@ -376,7 +382,12 @@ class CrawlRunner(
                 log("scraper no-media id=${item.id}")
                 return
             }
-            emit { it.copy(message = "Saving ${item.id}") }
+            emit {
+                it.copy(
+                    awaiting = "Waiting for download to finish",
+                    message = "Saving ${item.id}",
+                )
+            }
             when (val outcome = downloader.save(config, item, page, media)) {
                 is SaveOutcome.Saved -> {
                     emit {
@@ -520,6 +531,7 @@ class CrawlRunner(
                                 currentId = null,
                                 itemIndex = 0,
                                 itemTotal = 0,
+                                awaiting = "Loading listing page",
                                 message = "Loading listing page $nextPage",
                             )
                         }
@@ -572,6 +584,7 @@ class CrawlRunner(
                                 currentId = null,
                                 itemIndex = 0,
                                 itemTotal = 0,
+                                awaiting = "Loading listing page",
                                 message = "Loading listing page $pageNumber",
                             )
                         }

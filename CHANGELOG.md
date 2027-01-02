@@ -49,6 +49,15 @@ Fixes:
   raising it would link more crawl activity per circuit,
   MaxClientCircuitsPending 32).
 
+- Stuck after first video: Tor-paused download + crawl
+  awaitCompletion infinite wait (above), plus no awaiting-reason
+  or watchdog. Now: awaitCompletion auto-resumes paused items
+  when Tor is ready and logs 180s stalls; crawl UI shows
+  "Waiting on" (download/Tor/next item/rotation); 120s crawl
+  watchdog logs phase/page/item/awaiting, surfaces it, and
+  attempts recovery. Fixture tests prove 3-item sequential
+  advance and rotation exactly at 5 successes.
+
 Device-unproven until Brandon's retest: whether Samsung kills
 the process despite the foreground service, reconnect count
 during a real crawl, and the exact original disconnect cause

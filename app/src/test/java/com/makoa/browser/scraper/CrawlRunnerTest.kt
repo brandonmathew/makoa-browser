@@ -425,4 +425,20 @@ class CrawlRunnerTest {
             assertEquals(0, progress.inaccessible)
             assertEquals(2, visits)
         }
+
+    @Test
+    fun advancesThroughThreeAccessibleItemsInSequence() = runBlocking {
+        val navigator = FixtureNavigator(
+            pages = mapOf(1 to listOf(1L, 2L, 3L)),
+        )
+        val downloader = FixtureDownloader()
+        val progress = runner(
+            navigator, downloader, mutableListOf(), mutableListOf(),
+        ).run(SiteConfig.example())
+        assertEquals(CrawlPhase.COMPLETE, progress.phase)
+        assertEquals(listOf("1", "2", "3"), downloader.saved)
+        assertEquals(listOf("1", "2", "3"), navigator.visitedItems)
+        assertEquals(3, progress.saved)
+        assertEquals(3, progress.successesSinceRotation)
+    }
 }

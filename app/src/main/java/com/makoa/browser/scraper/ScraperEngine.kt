@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -607,7 +608,61 @@ class ScraperController(
                     },
                 )
                 runner = crawlRunner
-                crawlRunner.run(config, resumeState)
+                val watchdog = scope.launch {
+                    var lastSignature = ""
+                    var lastChangeAt = System.currentTimeMillis()
+                    var loggedStall = false
+                    while (isActive) {
+                        delay(15_000)
+                        val prog = _progress.value
+                        if (!prog.isActive ||
+                            prog.phase == CrawlPhase.PAUSED
+                        ) {
+                            lastChangeAt = System.currentTimeMillis()
+                            loggedStall = false
+                            continue
+                        }
+                        val bytes = downloads.items.value
+                            .sumOf { it.downloadedBytes }
+                        val signature = "${prog.phase}:${prog.page}:" +
+                            "${prog.itemIndex}:${prog.currentId}:" +
+                            "${prog.saved}:${prog.awaiting}:$bytes"
+                        if (signature != lastSignature) {
+                            lastSignature = signature
+                            lastChangeAt = System.currentTimeMillis()
+                            loggedStall = false
+                        } else if (
+                            System.currentTimeMillis() - lastChangeAt >
+                            120_000 && !loggedStall
+                        ) {
+                            loggedStall = true
+                            CrashLog.logError(
+                                appContext, "scraper",
+                                "crawl watchdog stalled 120s " +
+                                    "phase=${prog.phase} " +
+                                    "page=${prog.page} " +
+                                    "item=${prog.itemIndex}/" +
+                                    "${prog.itemTotal} " +
+                                    "id=${prog.currentId} " +
+                                    "awaiting=${prog.awaiting}",
+                            )
+                            _progress.value = prog.copy(
+                                message = "No progress for 2 min — " +
+                                    "waiting on: " +
+                                    prog.awaiting.ifBlank { "unknown" } +
+                                    ". Recovery attempted; stop/resume " +
+                                    "keeps your place.",
+                            )
+                            // Recovery step: nudge resume paths.
+                            crawlRunner.resume()
+                        }
+                    }
+                }
+                try {
+                    crawlRunner.run(config, resumeState)
+                } finally {
+                    watchdog.cancel()
+                }
             } catch (e: Exception) {
                 _progress.value = _progress.value.copy(
                     phase = CrawlPhase.ERROR,
