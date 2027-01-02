@@ -335,11 +335,11 @@ fun SettingsScreen(
                 )
                 DiagnosticRow("Last Tor event", diagnostics.torLastEvent)
                 DiagnosticRow(
-                    "Battery unrestricted",
+                    "Battery",
                     if (diagnostics.batteryUnrestricted) {
-                        "yes"
+                        "unrestricted"
                     } else {
-                        "no — Android may kill Tor in background"
+                        "restricted — may kill Tor"
                     },
                 )
                 if (!diagnostics.batteryUnrestricted) {
